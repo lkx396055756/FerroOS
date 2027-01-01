@@ -1,0 +1,36 @@
+name: F7005MV3 build (every 3 days)
+
+on:
+  schedule:
+    # 每天 UTC 21:30（北京时间次日 05:30）触发，由 build.sh 内的间隔闸门
+    # 保证实际编译每 3 天最多一次；失败不重置计时，次日自动重试。
+    - cron: '30 21 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '突破 3 天间隔与增量闸门，强制编译'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: f7005mv3-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build F7005MV3 from this fork
+        run: bash tools/f7005mv3/build.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+          FORCE_BUILD: ${{ inputs.force && '1' || '0' }}
+          MIN_INTERVAL_DAYS: '3'
