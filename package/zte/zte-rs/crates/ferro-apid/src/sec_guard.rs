@@ -32,6 +32,7 @@ use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use zte_sqm_ctl::parse::parse_mac_str;
 use zte_sys::json::JsonWriter;
@@ -472,7 +473,41 @@ fn probe_ct_helper(
     }
 }
 
+/// Live kernel capability probing reads the whole `/proc/kallsyms`, walks
+/// `/sys/module/*` and recursively scans `/lib/modules/*` on every call. Cache
+/// the result briefly for live sysroot so opening the LAN Guard / ALG tabs (or
+/// repeated firewall page refreshes) never blocks on a full kernel symbol scan.
+/// Test sysroots (`Some(path)`) always probe fresh to keep unit tests isolated.
+const KERNEL_CAPS_CACHE_TTL: Duration = Duration::from_secs(30);
+static KERNEL_CAPS_CACHE: Mutex<Option<(Instant, KernelGuardCapabilities)>> = Mutex::new(None);
+
+pub(crate) fn invalidate_kernel_caps_cache() {
+    if let Ok(mut guard) = KERNEL_CAPS_CACHE.lock() {
+        *guard = None;
+    }
+}
+
 pub fn probe_kernel_capabilities(sysroot: Option<&Path>) -> KernelGuardCapabilities {
+    if sysroot.is_none() {
+        let now = Instant::now();
+        if let Ok(guard) = KERNEL_CAPS_CACHE.lock() {
+            if let Some((ts, ref caps)) = *guard {
+                if now.saturating_duration_since(ts) < KERNEL_CAPS_CACHE_TTL {
+                    return caps.clone();
+                }
+            }
+        }
+    }
+    let caps = probe_kernel_capabilities_uncached(sysroot);
+    if sysroot.is_none() {
+        if let Ok(mut guard) = KERNEL_CAPS_CACHE.lock() {
+            *guard = Some((Instant::now(), caps.clone()));
+        }
+    }
+    caps
+}
+
+fn probe_kernel_capabilities_uncached(sysroot: Option<&Path>) -> KernelGuardCapabilities {
     let kallsyms = read_kallsyms(sysroot);
 
     let inet_nft_supported = module_loaded_in_sysfs(sysroot, "nf_tables")
@@ -1741,6 +1776,9 @@ pub fn handle_security_lan_guard_post(
     };
 
     let _guard = SEC_GUARD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // modprobe / nftables changes may alter kernel capabilities; force a fresh
+    // probe for this write and refresh the live cache afterwards.
+    invalidate_kernel_caps_cache();
     let (current, _) = load_config(sysroot);
     let next = match parse_post_payload(body, &current) {
         Ok(cfg) => cfg,

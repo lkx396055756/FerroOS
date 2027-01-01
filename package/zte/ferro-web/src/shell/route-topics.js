@@ -47,8 +47,12 @@ export function topicsForRoute(route) {
   const domain = String(route?.domain || 'overview').trim() || 'overview';
   const sub = String(route?.subRoute || '').trim();
   const tab = String(route?.tab || route?.initialTab || '').trim().toLowerCase();
-  const rawKey = sub && sub !== domain ? `${domain}/${sub}` : domain;
+  const cleanSub = String(sub || '').split('?')[0];
+  const rawKey = cleanSub && cleanSub !== domain ? `${domain}/${cleanSub}` : domain;
 
+  // Firewall view loads strictly on demand; never subscribe to periodic SSE topics
+  // (gate.delta / firewall.delta) that trigger silent full-view re-renders.
+  if (rawKey === 'security/firewall' || rawKey.startsWith('security/firewall/')) return [];
   if (rawKey === 'system/setup') return [];
   if (rawKey === 'system/processes') return ['processes'];
   if (rawKey === 'services/access-pppoe' || rawKey === 'services/pppoe') return ['pppoe'];

@@ -43,6 +43,52 @@ const DMZ_SECTIONS: &[(&str, &str, &str)] = &[
     ("ferro_dmz_udp_2", "udp", "69-65535"),
 ];
 
+/// Resolve an anonymous UCI section reference (`@rule[1]`, `@nat[0]`, ...) emitted by
+/// `parse_uci_str` / `canonical_uci_ref` into a lossless `UciDoc` section index.
+///
+/// `parse_uci_str` numbers every anonymous section globally with a 1-based counter,
+/// while `canonical_uci_ref` uses a 0-based per-stype counter. Try both so that
+/// GET -> edit/delete always resolves the same section regardless of client id format.
+fn resolve_anonymous_uci_ref_idx(doc: &UciDoc, stype: &str, raw_id: &str) -> Option<usize> {
+    let prefix = format!("@{stype}[");
+    let n: usize = raw_id
+        .trim()
+        .strip_prefix(&prefix)?
+        .strip_suffix(']')?
+        .parse()
+        .ok()?;
+
+    // 1. `parse_uci_str`: global 1-based counter across all anonymous sections.
+    let mut global_anon = 0usize;
+    for (idx, sec) in doc.sections.iter().enumerate() {
+        if sec.name.is_some() {
+            continue;
+        }
+        global_anon += 1;
+        if global_anon == n && sec.stype == stype {
+            return Some(idx);
+        }
+    }
+
+    // 2. Per-stype 1-based fallback, then `canonical_uci_ref` 0-based index.
+    let mut per_type = 0usize;
+    let mut one_based = None;
+    let mut zero_based = None;
+    for (idx, sec) in doc.sections.iter().enumerate() {
+        if sec.stype != stype || sec.name.is_some() {
+            continue;
+        }
+        if per_type + 1 == n && one_based.is_none() {
+            one_based = Some(idx);
+        }
+        if per_type == n && zero_based.is_none() {
+            zero_based = Some(idx);
+        }
+        per_type += 1;
+    }
+    one_based.or(zero_based)
+}
+
 fn is_dmz_section_name(name: &str) -> bool {
     name == "ferro_dmz" || name.starts_with("ferro_dmz_")
 }
@@ -477,7 +523,7 @@ pub fn handle_security_firewall_post(
                     }
                     return doc.sections.iter().position(|s| {
                         s.stype == "nat" && s.get_option("name") == Some(id.as_str())
-                    });
+                    }).or_else(|| resolve_anonymous_uci_ref_idx(doc, "nat", &id));
                 }
                 if let Some(i) = doc
                     .sections
@@ -1479,7 +1525,7 @@ pub fn handle_security_rules_mut(
                 }
                 return doc.sections.iter().position(|s| {
                     s.stype == "rule" && s.get_option("name") == Some(raw_id.as_str())
-                });
+                }).or_else(|| resolve_anonymous_uci_ref_idx(doc, "rule", &raw_id));
             }
             if let Some(i) = doc
                 .sections
@@ -3496,5 +3542,26 @@ config zone 'wan'
         assert!(!tx_manifest.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn anonymous_firewall_rule_refs_resolve_both_index_conventions() {
+        let raw = concat!(
+            "config defaults\n\toption input 'ACCEPT'\n",
+            "config zone 'lan'\n\toption name 'lan'\n",
+            "config rule 'named_allow'\n\toption name 'Allow-SSH'\n\toption src 'wan'\n",
+            "config rule\n\toption src 'lan'\n\toption target 'ACCEPT'\n",
+            "config nat\n\toption src 'wan'\n\toption target 'MASQUERADE'\n",
+        );
+        let doc = UciDoc::parse(raw);
+        // parse_uci_str numbers anonymous sections globally (1-based):
+        // defaults=@rule[1]-slot 1, anonymous rule=2, anonymous nat=3.
+        assert_eq!(resolve_anonymous_uci_ref_idx(&doc, "rule", "@rule[2]"), Some(3));
+        assert_eq!(resolve_anonymous_uci_ref_idx(&doc, "nat", "@nat[3]"), Some(4));
+        // canonical_uci_ref numbers anonymous sections per-stype (0-based).
+        assert_eq!(resolve_anonymous_uci_ref_idx(&doc, "rule", "@rule[0]"), Some(3));
+        assert_eq!(resolve_anonymous_uci_ref_idx(&doc, "nat", "@nat[0]"), Some(4));
+        assert_eq!(resolve_anonymous_uci_ref_idx(&doc, "rule", "@rule[99]"), None);
+        assert_eq!(resolve_anonymous_uci_ref_idx(&doc, "nat", "@rule[1]"), None);
     }
 }

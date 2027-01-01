@@ -1,1 +1,1 @@
-export{renderRfTab}from'./subont-rf.js?v=c04ae6d4';export{renderLanTab}from'./subont-lan.js?v=c04ae6d4';
+export{renderRfTab}from'./subont-rf.js?v=2b406caa';export{renderLanTab}from'./subont-lan.js?v=2b406caa';

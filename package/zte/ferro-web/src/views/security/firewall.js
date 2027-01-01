@@ -138,6 +138,9 @@ function openSnatModal(ctx, ex, zones, reload, track = passTrack) {
 }
 
 export async function renderFirewallView(ctx, subRoute = '') {
+  // Belt-and-braces: firewall page owns its own refresh cadence; release any
+  // inherited SSE topics immediately so no background delta can re-render it.
+  ctx?.sse?.setTopics?.([]);
   const vs = ctx?.viewState || {};
   const cleanSub = String(subRoute || '').split('?')[0].toLowerCase();
   const urlTab = readSecTabParam(ctx, subRoute, ['rules', 'languard', 'alg', 'ips'], '');

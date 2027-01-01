@@ -1,4 +1,4 @@
-import{h,patchChildren}from'./dom.js?v=c04ae6d4';import{renderForgeCheckSvg,renderNavIconSvg,renderUiIconSvg}from'./icons.js?v=c04ae6d4';import{renderBadge}from'./ui-format.js?v=c04ae6d4';export function renderField(label,control,hint){return h('div',{class:'field'},h('label',null,label),control,hint?h('small',{class:'hint'},hint):null);}
+import{h,patchChildren}from'./dom.js?v=2b406caa';import{renderForgeCheckSvg,renderNavIconSvg,renderUiIconSvg}from'./icons.js?v=2b406caa';import{renderBadge}from'./ui-format.js?v=2b406caa';export function renderField(label,control,hint){return h('div',{class:'field'},h('label',null,label),control,hint?h('small',{class:'hint'},hint):null);}
 export function renderSelect(options,current,attrs,extraLabel){const value=String(current??'');const sel=h('select',{class:'select',...attrs});for(const[key,label]of options){sel.appendChild(h('option',{value:String(key),selected:String(key)===value},label));}
 if(value&&extraLabel&&!options.some(([key])=>String(key)===value)){sel.appendChild(h('option',{value,selected:true},extraLabel(value)));}
 if(current!=null)sel.value=value;return sel}

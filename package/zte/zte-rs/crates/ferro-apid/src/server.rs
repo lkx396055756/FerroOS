@@ -1048,7 +1048,7 @@ const SSE_TOPIC_SPECS: &[SseTopicSpec] = &[
     SseTopicSpec { bit: TOPIC_PROXY, event: "proxy.delta", interval_ms: 4_000 },
     SseTopicSpec { bit: TOPIC_WIREGUARD, event: "wireguard.delta", interval_ms: 4_000 },
     SseTopicSpec { bit: TOPIC_VPN, event: "vpn.delta", interval_ms: 4_000 },
-    SseTopicSpec { bit: TOPIC_FIREWALL, event: "firewall.delta", interval_ms: 6_000 },
+    SseTopicSpec { bit: TOPIC_FIREWALL, event: "firewall.delta", interval_ms: 10_000 },
     SseTopicSpec { bit: TOPIC_NAT, event: "nat.delta", interval_ms: 6_000 },
     SseTopicSpec { bit: TOPIC_ACCESS, event: "access.delta", interval_ms: 5_000 },
     SseTopicSpec { bit: TOPIC_DHCP, event: "dhcp.delta", interval_ms: 5_000 },
@@ -1069,7 +1069,7 @@ const SSE_TOPIC_SPECS: &[SseTopicSpec] = &[
     SseTopicSpec { bit: TOPIC_SYS_BACKUP, event: "sys_backup.delta", interval_ms: 6_000 },
     SseTopicSpec { bit: TOPIC_HWDIAG, event: "hwdiag.delta", interval_ms: 3_000 },
     SseTopicSpec { bit: TOPIC_CLIENTS_POLICY, event: "clients_policy.delta", interval_ms: 5_000 },
-    SseTopicSpec { bit: TOPIC_GATE, event: "gate.delta", interval_ms: 2_000 },
+    SseTopicSpec { bit: TOPIC_GATE, event: "gate.delta", interval_ms: 8_000 },
 ];
 
 fn sample_topic_payload(
