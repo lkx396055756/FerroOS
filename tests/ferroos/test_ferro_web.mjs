@@ -1849,7 +1849,7 @@ test('topicsForRoute covers all 10 domains / 35 sidebar routes (top-level overvi
     const topics = topicsForRoute(parseHash(`#${route}`));
     assert.deepEqual(topics, ROUTE_TOPIC_MAP[route], `topicsForRoute mismatch for ${route}`);
     assert.notEqual(topics, ROUTE_TOPIC_MAP[route], `topicsForRoute must return a copy for ${route}`);
-    if (route === 'lab/blackbox') {
+    if (route === 'lab/blackbox' || route === 'security/firewall') {
       assert.deepEqual(topics, []);
     } else {
       assert.ok(topics.length > 0, `expected non-empty topics for ${route}`);

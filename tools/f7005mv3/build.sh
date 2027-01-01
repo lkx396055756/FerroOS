@@ -138,6 +138,8 @@ if [ "$INSTALL_DEPS" = "1" ]; then
     export PATH="$HOME/.cargo/bin:$PATH"
   fi
   rustup target add aarch64-unknown-linux-musl
+  # 6.6.0+ 内置 #![no_std] 内核 Rust 引擎（ferro-kcore），需 no_std 目标
+  rustup target add aarch64-unknown-none-softfloat
 else
   export PATH="/usr/local/go/bin:$HOME/.cargo/bin:$PATH"
   echo "跳过依赖安装（本地/已预装环境）"
