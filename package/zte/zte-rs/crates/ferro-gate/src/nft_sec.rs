@@ -16,7 +16,7 @@
 //!   Written only when `ips_enabled` is true; drops already-banned WAN IPs before DNAT
 //!   forwarding to LAN hosts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
@@ -471,7 +471,9 @@ fn run_cmd_capture(bin: &str, args: &[&str], timeout_ms: u64) -> Result<(i32, St
                     let _ = child.wait();
                     return Err(format!("{bin} timed out after {timeout_ms}ms"));
                 }
-                std::thread::sleep(Duration::from_millis(15));
+                // Short poll so fast nft queries do not pay a 15ms tail each; the
+                // first-open latency of the IPS/knock tab depends on this loop.
+                std::thread::sleep(Duration::from_millis(2));
             }
             Err(e) => {
                 let _ = child.kill();
@@ -739,6 +741,42 @@ fn extract_json_expires_sec(elem_obj: &JsonValue) -> u64 {
 }
 
 /// Parse `nft -j list set inet fw4 <set_name>` JSON output into `Vec<NftEntry>`.
+/// Parse the `elem` array of a single `nft -j` set object into entries.
+fn parse_nft_set_elems(set_obj: &JsonValue, family: &str) -> Vec<NftEntry> {
+    let Some(elems) = set_obj.get_array("elem") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for el in elems {
+        if let Some(inner) = el.get("elem") {
+            let Some(val) = inner.get("val") else {
+                continue;
+            };
+            let Some(ip) = extract_json_elem_ip(val) else {
+                continue;
+            };
+            let expires_sec = extract_json_expires_sec(inner);
+            let (packets, bytes) = extract_json_elem_counter(inner);
+            out.push(NftEntry {
+                ip,
+                family: family.to_string(),
+                expires_sec,
+                packets,
+                bytes,
+            });
+        } else if let Some(ip) = extract_json_elem_ip(el) {
+            out.push(NftEntry {
+                ip,
+                family: family.to_string(),
+                expires_sec: 0,
+                packets: 0,
+                bytes: 0,
+            });
+        }
+    }
+    out
+}
+
 pub fn parse_nft_set_json(raw: &str, family: &str) -> Result<Vec<NftEntry>, String> {
     let root = JsonValue::parse(raw)?;
     let arr = root
@@ -750,38 +788,94 @@ pub fn parse_nft_set_json(raw: &str, family: &str) -> Result<Vec<NftEntry>, Stri
         let Some(set_obj) = item.get("set") else {
             continue;
         };
-        let Some(elems) = set_obj.get_array("elem") else {
+        out.extend(parse_nft_set_elems(set_obj, family));
+    }
+    Ok(out)
+}
+
+/// True when the JSON `metainfo.version` reports nftables >= 1.0.8, where
+/// `nft list sets` includes set elements by default (commit "cache: include
+/// set elements in nft set list", 2023-06). Older versions silently omit
+/// `elem` from list-sets output, so the caller must fall back to per-set reads.
+fn nft_json_metainfo_version(raw: &str) -> Option<String> {
+    let root = JsonValue::parse(raw).ok()?;
+    let arr = root.get_array("nftables")?;
+    for item in arr {
+        let Some(meta) = item.get("metainfo") else {
             continue;
         };
-        for el in elems {
-            if let Some(inner) = el.get("elem") {
-                let Some(val) = inner.get("val") else {
-                    continue;
-                };
-                let Some(ip) = extract_json_elem_ip(val) else {
-                    continue;
-                };
-                let expires_sec = extract_json_expires_sec(inner);
-                let (packets, bytes) = extract_json_elem_counter(inner);
-                out.push(NftEntry {
-                    ip,
-                    family: family.to_string(),
-                    expires_sec,
-                    packets,
-                    bytes,
-                });
-            } else if let Some(ip) = extract_json_elem_ip(el) {
-                out.push(NftEntry {
-                    ip,
-                    family: family.to_string(),
-                    expires_sec: 0,
-                    packets: 0,
-                    bytes: 0,
-                });
+        if let Some(v) = meta.get_str("version") {
+            let trimmed = v.trim().trim_start_matches('v');
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
             }
         }
     }
+    None
+}
+
+fn nft_version_at_least(version: &str, want: (u32, u32, u32)) -> bool {
+    let mut nums = version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| p.parse::<u32>().ok());
+    let major = nums.next();
+    let minor = nums.next();
+    let patch = nums.next();
+    let (Some(major), Some(minor)) = (major, minor) else {
+        return false;
+    };
+    let patch = patch.unwrap_or(0);
+    (major, minor, patch) >= want
+}
+
+/// Parse a batch `nft -j list sets inet fw4` payload, keeping only the four
+/// IPS / port-knock sets. Returns an error when the nft version is known to
+/// omit set elements from list-sets output so the caller can use the legacy
+/// per-set path.
+pub fn parse_nft_sets_json_batch(raw: &str) -> Result<HashMap<String, Vec<NftEntry>>, String> {
+    let version = nft_json_metainfo_version(raw)
+        .ok_or_else(|| "nft JSON output missing metainfo.version".to_string())?;
+    if !nft_version_at_least(&version, (1, 0, 8)) {
+        return Err(format!("nft {version} list sets omits elements (< 1.0.8)"));
+    }
+    let root = JsonValue::parse(raw)?;
+    let arr = root
+        .get_array("nftables")
+        .ok_or_else(|| "missing 'nftables' array in nft JSON output".to_string())?;
+
+    let mut out = HashMap::new();
+    for item in arr {
+        let Some(set_obj) = item.get("set") else {
+            continue;
+        };
+        let Some(name) = set_obj.get_str("name") else {
+            continue;
+        };
+        let family = match name {
+            "ferro_ips_ban_v4" | "ferro_knock_allow_v4" => "ipv4",
+            "ferro_ips_ban_v6" | "ferro_knock_allow_v6" => "ipv6",
+            _ => continue,
+        };
+        out.insert(name.to_string(), parse_nft_set_elems(set_obj, family));
+    }
     Ok(out)
+}
+
+/// One `nft -j list sets inet fw4` call returning all four IPS / knock sets
+/// (including elements) at once. Returns `None` when the batch query is not
+/// usable so the caller falls back to the legacy per-set nft invocations.
+fn query_live_sets_once(nft_bin: &str) -> Option<HashMap<String, Vec<NftEntry>>> {
+    let (code, stdout, _) = run_cmd_capture(
+        nft_bin,
+        &["-j", "list", "sets", "inet", "fw4"],
+        SHORT_CMD_TIMEOUT_MS,
+    )
+    .ok()?;
+    if code != 0 {
+        return None;
+    }
+    parse_nft_sets_json_batch(&stdout).ok()
 }
 
 /// Fallback text parser for `nft list set inet fw4 <set_name>`:
@@ -877,6 +971,31 @@ pub fn query_live_status(cfg: &GateConfig, sysroot: Option<&Path>) -> SecLiveSta
         let Some(nft_bin) = find_bin(&["/usr/sbin/nft", "/sbin/nft"]) else {
             return SecLiveStatus::default();
         };
+        // Fast path: one `nft -j list sets inet fw4` call fetches all four
+        // IPS / knock sets (with elements) in a single process. The old
+        // implementation spawned four serial `nft -j list set ...` processes
+        // per GET, which dominated the first-open latency of this tab.
+        if let Some(mut sets) = query_live_sets_once(nft_bin) {
+            let ips_sets_present =
+                sets.contains_key("ferro_ips_ban_v4") || sets.contains_key("ferro_ips_ban_v6");
+            let knock_sets_present = sets.contains_key("ferro_knock_allow_v4")
+                || sets.contains_key("ferro_knock_allow_v6");
+            let mut banned = sets.remove("ferro_ips_ban_v4").unwrap_or_default();
+            if let Some(mut banned_v6) = sets.remove("ferro_ips_ban_v6") {
+                banned.append(&mut banned_v6);
+            }
+            let mut knocked = sets.remove("ferro_knock_allow_v4").unwrap_or_default();
+            if let Some(mut knocked_v6) = sets.remove("ferro_knock_allow_v6") {
+                knocked.append(&mut knocked_v6);
+            }
+            return SecLiveStatus {
+                ips_active: cfg.sec.ips_enabled && ips_sets_present,
+                knock_active: cfg.sec.knock_enabled && knock_sets_present,
+                banned,
+                knocked,
+            };
+        }
+        // Compatibility fallback for nft < 1.0.8 or unexpected JSON output.
         let (b4_ok, mut banned) = query_live_set(nft_bin, "ferro_ips_ban_v4", "ipv4");
         let (b6_ok, banned_v6) = query_live_set(nft_bin, "ferro_ips_ban_v6", "ipv6");
         banned.extend(banned_v6);
@@ -1124,6 +1243,57 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn parse_nft_sets_json_batch_extracts_all_four_ips_knock_sets_in_one_pass() {
+        let raw = r#"{"nftables":[
+            {"metainfo":{"version":"1.1.6","release_name":"nftables v1.1.6","json_schema_version":1}},
+            {"table":{"family":"inet","name":"fw4","handle":1}},
+            {"set":{"family":"inet","name":"ferro_ips_ban_v4","table":"fw4","type":"ipv4_addr","handle":2,"elem":[
+                {"elem":{"val":"203.0.113.9","timeout":3600,"expires":1234,"counter":{"packets":3,"bytes":180}}},
+                {"elem":{"val":"198.51.100.7","timeout":3600,"expires":50}}
+            ]}},
+            {"set":{"family":"inet","name":"ferro_ips_ban_v6","table":"fw4","type":"ipv6_addr","handle":3,"elem":["2001:db8::5"]}},
+            {"set":{"family":"inet","name":"ferro_knock_allow_v4","table":"fw4","type":"ipv4_addr","handle":4}},
+            {"set":{"family":"inet","name":"ferro_knock_allow_v6","table":"fw4","type":"ipv6_addr","handle":5,"elem":[]}},
+            {"set":{"family":"inet","name":"other_set","table":"fw4","type":"ipv4_addr","handle":6,"elem":["10.0.0.1"]}}
+        ]}"#;
+        let map = parse_nft_sets_json_batch(raw).expect("batch parse");
+        assert_eq!(map.len(), 4, "only the 4 IPS/knock sets should be returned");
+        assert!(!map.contains_key("other_set"));
+
+        let v4 = &map["ferro_ips_ban_v4"];
+        assert_eq!(v4.len(), 2);
+        assert_eq!(v4[0].ip, "203.0.113.9");
+        assert_eq!(v4[0].family, "ipv4");
+        assert_eq!(v4[0].expires_sec, 1234);
+        assert_eq!(v4[0].packets, 3);
+        assert_eq!(v4[0].bytes, 180);
+        assert_eq!(v4[1].ip, "198.51.100.7");
+        assert_eq!(v4[1].expires_sec, 50);
+
+        let v6 = &map["ferro_ips_ban_v6"];
+        assert_eq!(v6.len(), 1);
+        assert_eq!(v6[0].ip, "2001:db8::5");
+        assert_eq!(v6[0].family, "ipv6");
+
+        assert!(map.contains_key("ferro_knock_allow_v4"), "empty set must still be reported as present");
+        assert!(map["ferro_knock_allow_v4"].is_empty());
+        assert!(map.contains_key("ferro_knock_allow_v6"));
+        assert!(map["ferro_knock_allow_v6"].is_empty());
+    }
+
+    #[test]
+    fn parse_nft_sets_json_batch_rejects_old_nft_without_list_sets_elements() {
+        let old = r#"{"nftables":[{"metainfo":{"version":"1.0.6","json_schema_version":1}},
+            {"set":{"family":"inet","name":"ferro_ips_ban_v4","table":"fw4","type":"ipv4_addr"}}]}"#;
+        assert!(parse_nft_sets_json_batch(old).is_err(), "nft 1.0.6 list sets omits elements -> must fall back");
+        let no_meta = r#"{"nftables":[{"set":{"family":"inet","name":"ferro_ips_ban_v4","table":"fw4"}}]}"#;
+        assert!(parse_nft_sets_json_batch(no_meta).is_err());
+        let newer = r#"{"nftables":[{"metainfo":{"version":"v1.0.8"}},
+            {"set":{"family":"inet","name":"ferro_ips_ban_v4","table":"fw4","elem":["192.0.2.1"]}}]}"#;
+        assert!(parse_nft_sets_json_batch(newer).is_ok(), "1.0.8+ includes elements");
     }
 
     #[test]
