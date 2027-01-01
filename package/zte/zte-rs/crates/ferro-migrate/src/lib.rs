@@ -353,7 +353,7 @@ pub fn run_phase(root: &Path, phase: Phase) -> Result<RunReport, String> {
             wifi::step_wifi_mlo_sec_v615(&env)?;
             wifi::step_wifi_mlo_sae_mixed_v620(&env)?;
 
-            // Per-upgrade / invariant reconcilers R1–R10 (strictly idempotent & non-destructive;
+            // Per-upgrade / invariant reconcilers R1–R12 (strictly idempotent & non-destructive;
             // failures in non-critical reconcilers log warnings instead of blocking subsequent ones).
             for (name, res) in [
                 ("R1", reconcile::reconcile_r1_zx201_conduit_guard(&env)),
@@ -363,6 +363,10 @@ pub fn run_phase(root: &Path, phase: Phase) -> Result<RunReport, String> {
                 ("R5", reconcile::reconcile_r5_unshadow_rc_local_and_keep(&env)),
                 ("R6", reconcile::reconcile_r6_ota_crontab_ensure(&env)),
                 ("R7", reconcile::reconcile_r7_uhttpd_http_mode(&env)),
+                (
+                    "R12",
+                    reconcile::reconcile_r12_f7005_cpufreq_default(&env),
+                ),
             ] {
                 if let Err(err) = res {
                     let msg = format!("{name} warning: {err}");

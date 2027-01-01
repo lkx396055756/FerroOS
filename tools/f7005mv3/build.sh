@@ -273,7 +273,14 @@ for k in \
   CONFIG_PACKAGE_kmod-zte-direct-ge=y \
   CONFIG_PACKAGE_kmod-usb-storage=y \
   CONFIG_PACKAGE_kmod-i2c-gpio=y \
-  CONFIG_PACKAGE_i2c-tools=y; do
+  CONFIG_PACKAGE_i2c-tools=y \
+  CONFIG_PACKAGE_shadow-chpasswd=y \
+  CONFIG_PACKAGE_shadow-passwd=y \
+  CONFIG_PACKAGE_kmod-nft-bridge=y \
+  CONFIG_PACKAGE_kmod-fs-vfat=y \
+  CONFIG_PACKAGE_kmod-fs-exfat=y \
+  CONFIG_PACKAGE_tc-tiny=y \
+  CONFIG_PACKAGE_kmod-sched-core=y; do
   grep -Fxq "$k" .config || fail_cfg "缺少 $k"
 done
 # 重型/无关套件不得被拉回（F7005MV3 无 Wi-Fi/FTTR/Mini-OLT）
@@ -343,8 +350,9 @@ fail_gate() { echo "::error::产物门禁失败: $1"; exit 1; }
 grep -Eq 'zte,(zxhn-)?f7005mv3' /tmp/fw.meta || fail_gate "fwtool 元数据缺少 F7005MV3 板型"
 cat /tmp/fw.meta
 
-# 8.2 manifest 关键包：PON 光信息链路 + LAN2-4 直连 GE + USB 存储
-for p in ferro-web zte-core zte-pon-runtime zte-pon-tools kmod-zte-direct-ge kmod-usb-storage kmod-i2c-gpio; do
+# 8.2 manifest 关键包：PON 光信息链路 + LAN2-4 直连 GE + USB 存储 + 首次配置/防火墙/U 盘支持
+for p in ferro-web zte-core zte-pon-runtime zte-pon-tools kmod-zte-direct-ge kmod-usb-storage kmod-i2c-gpio \
+	shadow-chpasswd shadow-passwd kmod-nft-bridge kmod-fs-vfat kmod-fs-exfat tc-tiny kmod-sched-core; do
   grep -q "^$p " "$OUT/F7005MV3-FerroOS.manifest" || fail_gate "manifest 缺少 $p"
 done
 # 8.3 rootfs 权限门禁（setgid / 770 目录曾导致无法启动）

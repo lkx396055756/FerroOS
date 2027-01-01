@@ -37,6 +37,8 @@ pub const G7715V5_BOARDS: &[&str] = &[
 
 pub const F7015TV3_BOARDS: &[&str] = &["zte,f7015tv3", "zte,zxhn-f7015tv3"];
 
+pub const F7005MV3_BOARDS: &[&str] = &["zte,f7005mv3", "zte,zxhn-f7005mv3"];
+
 pub const SR1010_BOARDS: &[&str] = &["zte,zx279133-sr1010", "zte,zx279133-sr1010-max"];
 
 pub const BPI_R4_BOARDS: &[&str] = &[
@@ -255,6 +257,16 @@ impl Env {
         self.dt_compatibles()
             .iter()
             .any(|c| F7015TV3_BOARDS.contains(&c.as_str()))
+    }
+
+    pub fn is_f7005mv3_board(&self) -> bool {
+        let board = self.board_name();
+        if F7005MV3_BOARDS.contains(&board.as_str()) {
+            return true;
+        }
+        self.dt_compatibles()
+            .iter()
+            .any(|c| F7005MV3_BOARDS.contains(&c.as_str()))
     }
 
     /// True on any supported FerroOS ZTE ONU board (G100 ZX279133 family, G7715V5, F7015TV3, or G7615/G7615A ZX279132).

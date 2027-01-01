@@ -1810,7 +1810,9 @@ fn gn28l96_wrong_or_missing_chip_id_never_programs_luts_even_with_force() {
     let mut blob = vec![0; 1024];
     let crc = crc32_ieee(&blob);
     blob.extend_from_slice(&crc.to_le_bytes());
-    for id in [*b"GN28L95", *b"GN28L97", [0; 7]] {
+    // GN28L97 is a supported GN28L96-family binary-LUT part (F7005MV3 GN28L97B)
+    // and is covered by test_gn28l97_chip_id_accepted_by_binary_programmer().
+    for id in [*b"GN28L95", *b"GN25L96", [0; 7]] {
         let mut chip = MockBosaChip::new(true);
         chip.pages.entry(0xff).or_insert([0; 128])[..7].copy_from_slice(&id);
         assert!(program_gn28l96_bin(&mut chip, &blob, crc, true).is_err());
@@ -2764,4 +2766,52 @@ fn test_single_reflector_spike_and_baseline_drift_immunity() {
     assert_eq!(z_owd, "alarm_ul", "strict UL OWD congestion must attribute to UL only");
     assert_eq!(ctrl.cur_up, 36_800);
     assert_eq!(ctrl.cur_down, 360_000);
+}
+
+#[test]
+fn test_gn28l97_chip_id_accepted_by_binary_programmer() {
+    // F7005MV3 (China Mobile, GN28L97B) reports Part Number "GN28L97" on
+    // page 0xff:0x80..0x86. It shares the GN28L96 1028B binary LUT layout and
+    // programming sequence, so it must be accepted and named truthfully.
+    let mut blob = vec![0u8; 1028];
+    for (i, b) in blob[..1024].iter_mut().enumerate() {
+        *b = ((i * 17 + 3) & 0xff) as u8;
+    }
+    blob[0x28..0x2f].copy_from_slice(b"GN28L97");
+    let crc = crc32_ieee(&blob[..1024]);
+    blob[1024..1028].copy_from_slice(&crc.to_le_bytes());
+    let v = validate_bosa_1k_blob("bob_GN28L96_gpon.bin", &blob).unwrap();
+    assert!(!v.is_gn28l95);
+
+    let mut chip = MockBosaChip::new(false);
+    chip.pages.entry(0xff).or_insert([0; 128])[0..7].copy_from_slice(b"GN28L97");
+    let res = program_gn28l96_bin(&mut chip, &blob, v.crc32, false).unwrap();
+    assert_eq!(res.chip, "GN28L97");
+    assert!(!res.already_calibrated);
+    assert_eq!(res.wrote, gn28l96_count_a2_writes());
+    assert_eq!(chip.pages[&0x81][0x88 - 0x80], 0x6a);
+    assert_eq!(chip.pages[&0x81][0x8d - 0x80], 0x01);
+
+    // Idempotent second run keeps reporting the real chip family.
+    let res2 = program_gn28l96_bin(&mut chip, &blob, v.crc32, false).unwrap();
+    assert!(res2.already_calibrated);
+    assert_eq!(res2.chip, "GN28L97");
+
+    // Only GN28L96/GN28L97 IDs are accepted by the binary programmer.
+    assert_eq!(
+        crate::pon_calibrate::i2c::gn28l96_chip_name_from_id(b"GN28L96"),
+        Some("GN28L96")
+    );
+    assert_eq!(
+        crate::pon_calibrate::i2c::gn28l96_chip_name_from_id(b"GN28L97"),
+        Some("GN28L97")
+    );
+    assert_eq!(
+        crate::pon_calibrate::i2c::gn28l96_chip_name_from_id(b"GN28L95"),
+        None
+    );
+    assert_eq!(
+        crate::pon_calibrate::i2c::gn28l96_chip_name_from_id(&[0u8; 7]),
+        None
+    );
 }

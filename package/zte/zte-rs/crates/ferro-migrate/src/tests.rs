@@ -3625,3 +3625,71 @@ config wifi-device 'radio1'
         None
     );
 }
+
+#[test]
+fn r12_f7005_cpufreq_migrates_old_default_once_and_preserves_user_choice() {
+    const MTD: &str = "\
+dev:    size   erasesize  name
+mtd0: 00300000 00020000 \"u-boot\"
+mtd1: 00200000 00020000 \"others\"
+mtd2: 00200000 00020000 \"parameter tags\"
+mtd3: 01000000 00020000 \"kernel\"
+mtd4: 0e900000 00020000 \"ubi\"
+";
+
+    // 1. Untouched old default (performance/500000/1200000, migration markers set)
+    //    upgrades once to schedutil/500000/1000000 and becomes a no-op afterwards.
+    let root = TestRoot::new("r12-f7005-old-default");
+    root.setup_board("zte,f7005mv3", MTD, 482_752, 0, "6.1.1");
+    root.write(
+        "/etc/config/cpufreq",
+        "config cpufreq\n\toption governor 'performance'\n\toption minfreq '500000'\n\toption maxfreq '1200000'\n\toption zwrt_gov_migrated '1'\n\toption ferro40_gov_migrated '1'\n\toption zwrt_maxfreq_migrated '1'\n",
+    );
+    let env = crate::env::Env::new(root.path());
+    assert!(crate::reconcile::reconcile_r12_f7005_cpufreq_default(&env).unwrap());
+    let cf = root.uci("cpufreq");
+    assert_eq!(cf.get("@cpufreq[0]", "governor"), Some("schedutil"));
+    assert_eq!(cf.get("@cpufreq[0]", "minfreq"), Some("500000"));
+    assert_eq!(cf.get("@cpufreq[0]", "maxfreq"), Some("1000000"));
+    assert_eq!(
+        cf.get("@cpufreq[0]", "f7005_schedutil_default"),
+        Some("1")
+    );
+    assert!(!crate::reconcile::reconcile_r12_f7005_cpufreq_default(&env).unwrap());
+    let _ = fs::remove_dir_all(root.path());
+
+    // 2. A user-customized config (here maxfreq 900000) is never clobbered; the
+    //    reconciler only records the one-time marker.
+    let root2 = TestRoot::new("r12-f7005-custom");
+    root2.setup_board("zte,f7005mv3", MTD, 482_752, 0, "6.1.1");
+    root2.write(
+        "/etc/config/cpufreq",
+        "config cpufreq\n\toption governor 'performance'\n\toption minfreq '500000'\n\toption maxfreq '900000'\n",
+    );
+    let env2 = crate::env::Env::new(root2.path());
+    assert!(crate::reconcile::reconcile_r12_f7005_cpufreq_default(&env2).unwrap());
+    let cf2 = root2.uci("cpufreq");
+    assert_eq!(cf2.get("@cpufreq[0]", "governor"), Some("performance"));
+    assert_eq!(cf2.get("@cpufreq[0]", "maxfreq"), Some("900000"));
+    assert_eq!(
+        cf2.get("@cpufreq[0]", "f7005_schedutil_default"),
+        Some("1")
+    );
+    assert!(!crate::reconcile::reconcile_r12_f7005_cpufreq_default(&env2).unwrap());
+    let _ = fs::remove_dir_all(root2.path());
+
+    // 3. Non-F7005 boards are never touched.
+    let root3 = TestRoot::new("r12-g100-untouched");
+    root3.setup_board("zte,g100s-17n3", MTD, 524_288, 102_400, "6.1.1");
+    root3.write(
+        "/etc/config/cpufreq",
+        "config cpufreq\n\toption governor 'performance'\n\toption minfreq '500000'\n\toption maxfreq '1200000'\n",
+    );
+    let env3 = crate::env::Env::new(root3.path());
+    assert!(!crate::reconcile::reconcile_r12_f7005_cpufreq_default(&env3).unwrap());
+    let cf3 = root3.uci("cpufreq");
+    assert_eq!(cf3.get("@cpufreq[0]", "governor"), Some("performance"));
+    assert_eq!(cf3.get("@cpufreq[0]", "maxfreq"), Some("1200000"));
+    assert_eq!(cf3.get("@cpufreq[0]", "f7005_schedutil_default"), None);
+    let _ = fs::remove_dir_all(root3.path());
+}

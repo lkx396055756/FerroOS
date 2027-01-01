@@ -777,6 +777,26 @@ pub fn handle_setup_optimize(
     } else {
         let mut ok = true;
         let mut err_msg = String::new();
+        // F7005MV3 is a fanless, sealed wired-only ONU: default to schedutil
+        // 500..1000 MHz instead of performance @ 1200 MHz to keep idle heat down,
+        // while leaving 1200 MHz selectable from the UI.
+        let f7005_cpu_policy =
+            board.board_id == "f7005mv3" || board.compatible.contains("f7005mv3");
+        let cpu_gov = if f7005_cpu_policy {
+            "schedutil"
+        } else {
+            "performance"
+        };
+        let cpu_min_khz = if f7005_cpu_policy {
+            500_000u64
+        } else {
+            SAFE_CPU_MIN_KHZ
+        };
+        let cpu_max_khz = if f7005_cpu_policy {
+            1_000_000u64
+        } else {
+            SAFE_CPU_MAX_KHZ
+        };
         if live {
             let fw_uci = parse_uci_file(Path::new("/etc/config/firewall"));
             let fw_ref = find_uci_section_ref(&fw_uci, "firewall", "defaults", |_| true)
@@ -852,24 +872,25 @@ pub fn handle_setup_optimize(
                     }
                 }
 
-                // Keep/restore `cpufreq` `performance @ 1200 MHz` (respects strict 1200 MHz OPP ceiling)
+                // Keep/restore `cpufreq` (`performance @ 1200 MHz` on most boards,
+                // `schedutil @ 1000 MHz` on the fanless F7005MV3).
                 if Path::new("/etc/init.d/cpufreq").exists()
-                    && (before_cur.cpu_governor != "performance"
-                        || before_cur.cpu_max_khz != Some(SAFE_CPU_MAX_KHZ))
+                    && (before_cur.cpu_governor != cpu_gov
+                        || before_cur.cpu_max_khz != Some(cpu_max_khz))
                 {
                     let cf_uci = parse_uci_file(Path::new("/etc/config/cpufreq"));
                     let cf_ref = find_uci_section_ref(&cf_uci, "cpufreq", "cpufreq", |_| true)
                         .or_else(|| find_uci_section_ref(&cf_uci, "cpufreq", "settings", |_| true))
                         .unwrap_or_else(|| "cpufreq.@cpufreq[0]".to_string());
-                    let _ = uci_set_live(&format!("{cf_ref}.governor"), "performance", false);
+                    let _ = uci_set_live(&format!("{cf_ref}.governor"), cpu_gov, false);
                     let _ = uci_set_live(
                         &format!("{cf_ref}.minfreq"),
-                        &SAFE_CPU_MIN_KHZ.to_string(),
+                        &cpu_min_khz.to_string(),
                         false,
                     );
                     let _ = uci_set_live(
                         &format!("{cf_ref}.maxfreq"),
-                        &SAFE_CPU_MAX_KHZ.to_string(),
+                        &cpu_max_khz.to_string(),
                         false,
                     );
                     if uci_commit_live("cpufreq").is_ok() {
@@ -896,14 +917,17 @@ pub fn handle_setup_optimize(
             projected.synflood_protect = true;
             projected.packet_steering = 0;
             projected.steering_flows = 0;
-            projected.cpu_governor = "performance".to_string();
-            projected.cpu_max_khz = Some(SAFE_CPU_MAX_KHZ);
+            projected.cpu_governor = cpu_gov.to_string();
+            projected.cpu_max_khz = Some(cpu_max_khz);
             projected.lowlat_stopped = false;
             steps.push(OptimizeStep {
                 id: "hw_offload",
                 title: "NPU 硬件卸载与双核中断隔离",
                 status: "applied",
-                detail: "已开启软件+NPU 硬件 NAT 卸载与 SYN 防护，保持双核硬件 IRQ 隔离 (packet_steering=0)、g100s-lowlat 与 CPU 满速 (performance @ 1200 MHz)".to_string(),
+                detail: format!(
+                    "已开启软件+NPU 硬件 NAT 卸载与 SYN 防护，保持双核硬件 IRQ 隔离 (packet_steering=0)、g100s-lowlat 与 CPU 策略 ({cpu_gov} @ {} MHz)",
+                    cpu_max_khz / 1000
+                ),
             });
         } else {
             steps.push(OptimizeStep {

@@ -171,17 +171,29 @@ fn select_page(fd: c_int, page: u8, settle_us: u64) -> Result<(), i32> {
     i2c_write_reg_delay(fd, 0x51, 0x7f, page, settle_us)
 }
 
+/// Page 0xff:0x80..0x86 Part Number reported by GN28L96/GN28L97 family BOSAs.
+/// F7005MV3 (China Mobile, GN28L97B) reports `GN28L97` here while sharing the
+/// exact same 1028B binary LUT layout and programming sequence as `GN28L96`.
+fn gn28l96_chip_name_from_id(raw: &[u8; 7]) -> Option<&'static str> {
+    match raw {
+        b"GN28L96" => Some("GN28L96"),
+        b"GN28L97" => Some("GN28L97"),
+        _ => None,
+    }
+}
+
 fn detect_chip_name(fd: c_int) -> Result<String, i32> {
     let mut raw = [0u8; 7];
     select_page(fd, 0xff, 5000)?;
     let read = i2c_reg_read(fd, 0x51, 0x80, &mut raw);
     select_page(fd, 0x00, 5000)?;
     read?;
-    if &raw != b"GN28L96" {
-        eprintln!("zte-ponctl: GN28L96 chip ID mismatch");
-        return Err(1);
-    }
-    Ok("GN28L96".to_string())
+    gn28l96_chip_name_from_id(&raw)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            eprintln!("zte-ponctl: GN28L96/GN28L97 chip ID mismatch");
+            1
+        })
 }
 
 fn print_calib_out(
@@ -835,6 +847,15 @@ mod tests {
         assert!(validate_manual_profile(exact, &data[..1024], ZTE_PON_MODE_XGSPON, true).is_err());
         data[999] ^= 1;
         assert!(validate_manual_profile(exact, &data, ZTE_PON_MODE_XGSPON, true).is_err());
+    }
+
+    #[test]
+    fn gn28l96_chip_id_accepts_gn28l97_but_rejects_others() {
+        assert_eq!(gn28l96_chip_name_from_id(b"GN28L96"), Some("GN28L96"));
+        assert_eq!(gn28l96_chip_name_from_id(b"GN28L97"), Some("GN28L97"));
+        assert_eq!(gn28l96_chip_name_from_id(b"GN28L95"), None);
+        assert_eq!(gn28l96_chip_name_from_id(b"GN25L97"), None);
+        assert_eq!(gn28l96_chip_name_from_id(&[0u8; 7]), None);
     }
 
     #[test]

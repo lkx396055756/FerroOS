@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Idempotent per-upgrade reconcilers `R1`–`R10` (strictly non-destructive, zero mutations
+//! Idempotent per-upgrade reconcilers `R1`–`R12` (strictly non-destructive, zero mutations
 //! on pass 2 when invariants already hold).
 
 use std::collections::HashSet;
@@ -1371,6 +1371,37 @@ pub fn reconcile_r11_v602_daemon_and_sysctl_hygiene(env: &Env) -> Result<bool, S
     }
 
     Ok(changed)
+}
+
+/// R12 — `f7005_cpufreq_schedutil_default`:
+/// The fanless, sealed F7005MV3 shipped with FerroOS's old first-boot default
+/// `performance` @ 1200 MHz.  Migrate that untouched default once to `schedutil`
+/// (500..1000 MHz); leave any user-customized cpufreq config alone and drop a
+/// marker so a later manual switch back to performance is never overwritten.
+pub fn reconcile_r12_f7005_cpufreq_default(env: &Env) -> Result<bool, String> {
+    if !env.is_f7005mv3_board() || !env.exists("/etc/config/cpufreq") {
+        return Ok(false);
+    }
+    let mut cf = env
+        .load_uci("cpufreq")
+        .map_err(|e| format!("R12 load cpufreq failed: {e}"))?;
+    if cf.resolve_section("@cpufreq[0]").is_none() {
+        return Ok(false);
+    }
+    if cf.get("@cpufreq[0]", "f7005_schedutil_default") == Some("1") {
+        return Ok(false);
+    }
+    let gov = cf.get("@cpufreq[0]", "governor").unwrap_or("");
+    let min = cf.get("@cpufreq[0]", "minfreq").unwrap_or("");
+    let max = cf.get("@cpufreq[0]", "maxfreq").unwrap_or("");
+    if gov == "performance" && min == "500000" && max == "1200000" {
+        cf.set("@cpufreq[0]", "governor", "schedutil");
+        cf.set("@cpufreq[0]", "minfreq", "500000");
+        cf.set("@cpufreq[0]", "maxfreq", "1000000");
+    }
+    cf.set("@cpufreq[0]", "f7005_schedutil_default", "1");
+    cf.save_if_dirty()
+        .map_err(|e| format!("R12 commit cpufreq failed: {e}"))
 }
 
 #[cfg(test)]

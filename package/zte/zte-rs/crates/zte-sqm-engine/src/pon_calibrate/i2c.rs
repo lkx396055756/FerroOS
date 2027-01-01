@@ -788,19 +788,31 @@ pub fn program_gn28l95_bin(
 
 /* --- 5. Semtech GN28L96 Binary 1028B/1024B Programmer --- */
 
+/// Page 0xff:0x80..0x86 Part Number reported by GN28L96/GN28L97 family BOSAs.
+/// F7005MV3 (China Mobile, GN28L97B) reports `GN28L97` here while sharing the
+/// exact same 1028B binary LUT layout and programming sequence as `GN28L96`.
+pub(crate) fn gn28l96_chip_name_from_id(raw: &[u8; 7]) -> Option<&'static str> {
+    match raw {
+        b"GN28L96" => Some("GN28L96"),
+        b"GN28L97" => Some("GN28L97"),
+        _ => None,
+    }
+}
+
 fn detect_gn28l96_chip_name(i2c: &mut dyn BosaI2c) -> io::Result<String> {
     select_page_51(i2c, 0xff, 5000)?;
     let mut raw = [0u8; 7];
     let read = i2c.read(BOSA_I2C_ADDR_A2, 0x80, &mut raw);
     select_page_51(i2c, 0x00, 5000)?;
     read?;
-    if &raw != b"GN28L96" {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "GN28L96 chip ID mismatch",
-        ));
-    }
-    Ok("GN28L96".to_string())
+    gn28l96_chip_name_from_id(&raw)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "GN28L96/GN28L97 chip ID mismatch",
+            )
+        })
 }
 
 pub fn program_gn28l96_bin(

@@ -59,6 +59,14 @@
 			default-state = "off";
 		};
 
+		/* Front-panel "Light Signal" (LOS) LED, red, active-low (ZWRT-tested DTB). */
+		led-los {
+			function = "los";
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&gpio4 0 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
 		led-usb1 {
 			function = "usb1";
 			color = <LED_COLOR_ID_GREEN>;
@@ -154,6 +162,9 @@
 };
 
 &mdio0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio0_pins>;
+
 	/*
 	 * Realtek RTL8221B-VB-CG 2.5GbE PHY reset sits on gpio0.8 (p0-7),
 	 * active-low; assert 50ms / deassert 300ms matches OEM rlt8226b.ko.

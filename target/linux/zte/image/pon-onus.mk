@@ -166,7 +166,8 @@ define Device/zte_f7005mv3
   # Pure wired-only FerroOS native stack: strip Wi-Fi and FTTR, but KEEP the
   # external USB 3.0 / USB 2.0 ports (F7005MV3 exposes both on the rear panel).
   DEVICE_PACKAGES := $(filter-out zte-fttrd zte-wifi7-runtime,$(ZTE_ONU_COMMON_PACKAGES)) \
-	kmod-i2c-gpio uboot-envtools jq $(FERRO_IPSEC_PACKAGES)
+	kmod-i2c-gpio uboot-envtools jq $(FERRO_IPSEC_PACKAGES) \
+	kmod-sched-core tc-tiny kmod-fs-vfat kmod-fs-exfat kmod-usb-ledtrig-usbport
   SUPPORTED_DEVICES += zte,f7005mv3 zte,zxhn-f7005mv3
 endef
 TARGET_DEVICES += zte_f7005mv3
