@@ -39,6 +39,9 @@ use crate::infra::tx::{
 use crate::infra::tx_schema::validate_network_uci;
 use crate::snapshot::{resolve_in_sysroot, BoardCapabilities};
 
+/// Global candidate set: a superset across all supported boards (G100 exposes lan1..lan5).
+/// Board-specific advertisement/validation must go through [`is_board_bridge_port`],
+/// so 4-port boards like F7005MV3 never offer the G100-only lan5.
 pub const ALLOWED_BRIDGE_PORTS: [&str; 5] = ["lan1", "lan2", "lan3", "lan4", "lan5"];
 pub const DEFAULT_BRIDGE_PORT: &str = "lan1";
 pub const DEFAULT_BRIDGE_VLAN_MODE: &str = "untag";
@@ -500,6 +503,13 @@ fn is_allowed_bridge_port(port: &str) -> bool {
     ALLOWED_BRIDGE_PORTS.contains(&port)
 }
 
+/// Only ports that physically exist on this board are acceptable. An empty
+/// `lan_ifnames` means the board profile carries no port constraint (legacy),
+/// in which case the global superset applies unchanged.
+fn is_board_bridge_port(board: &BoardCapabilities, port: &str) -> bool {
+    board.lan_ifnames.is_empty() || board.lan_ifnames.iter().any(|&x| x == port)
+}
+
 fn split_device_vlan(dev: &str) -> (String, String) {
     let trimmed = dev.trim();
     if trimmed.is_empty() {
@@ -552,7 +562,7 @@ pub struct WanModeState {
     pub available_ports: Vec<String>,
 }
 
-fn inspect_wan_mode(doc: &UciDocument, sysroot: Option<&Path>) -> WanModeState {
+fn inspect_wan_mode(doc: &UciDocument, sysroot: Option<&Path>, board: &BoardCapabilities) -> WanModeState {
     let wan = doc.find_named("interface", "wan");
     let wan_proto = wan
         .and_then(|s| s.get_option("proto"))
@@ -598,6 +608,7 @@ fn inspect_wan_mode(doc: &UciDocument, sysroot: Option<&Path>) -> WanModeState {
         .collect();
     let available_ports = ALLOWED_BRIDGE_PORTS
         .iter()
+        .filter(|&&p| is_board_bridge_port(board, p))
         .filter(|&&p| {
             crate::domains_net::is_port_available_for_wan_bridge(doc, sysroot, p).is_ok()
         })
@@ -809,6 +820,7 @@ fn reset_l2br_untagged_params(sysroot: Option<&Path>) -> (bool, bool) {
 fn apply_switch_to_bridge(
     doc: &mut UciDocument,
     sysroot: Option<&Path>,
+    board: &BoardCapabilities,
     bridge_port: &str,
     bridge_vlan_mode: &str,
 ) -> Result<Vec<String>, (u16, &'static str, String)> {
@@ -817,6 +829,16 @@ fn apply_switch_to_bridge(
             400,
             "VALIDATION_ERROR",
             "bridge_port must be one of lan1..lan5".to_string(),
+        ));
+    }
+    if !is_board_bridge_port(board, bridge_port) {
+        return Err((
+            400,
+            "VALIDATION_ERROR",
+            format!(
+                "bridge_port 无效（当前机型仅支持 {}）",
+                board.lan_ifnames.join(", ")
+            ),
         ));
     }
     if !matches!(bridge_vlan_mode, "untag" | "passthrough") {
@@ -828,7 +850,7 @@ fn apply_switch_to_bridge(
     }
     crate::domains_net::is_port_available_for_wan_bridge(doc, sysroot, bridge_port)?;
 
-    let prev_state = inspect_wan_mode(doc, sysroot);
+    let prev_state = inspect_wan_mode(doc, sysroot, board);
     let prev_bridged_port = if prev_state.mode == "bridge" && prev_state.bridge_port != bridge_port
     {
         Some(prev_state.bridge_port.clone())
@@ -939,8 +961,9 @@ fn apply_switch_to_bridge(
 fn apply_switch_to_router(
     doc: &mut UciDocument,
     sysroot: Option<&Path>,
+    board: &BoardCapabilities,
 ) -> Result<(), (u16, &'static str, String)> {
-    let prev = inspect_wan_mode(doc, sysroot);
+    let prev = inspect_wan_mode(doc, sysroot, board);
     let port_to_restore = doc
         .find_named("interface", BRIDGE_IFACE_SECTION)
         .and_then(|s| s.get_option("ferro_bridge_port"))
@@ -1338,7 +1361,7 @@ pub fn handle_wan_mode_get(sysroot: Option<&Path>, board: &BoardCapabilities) ->
     let net_path = network_uci_path(sysroot);
     let raw = fs::read_to_string(&net_path).unwrap_or_default();
     let doc = UciDocument::parse(&raw);
-    let st = inspect_wan_mode(&doc, sysroot);
+    let st = inspect_wan_mode(&doc, sysroot, board);
     let pending = net_tx_status(sysroot);
     HttpResponse::json(
         200,
@@ -1440,6 +1463,17 @@ pub fn handle_wan_mode_post(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_BRIDGE_PORT.to_string());
+    if target_mode == "bridge" && !is_board_bridge_port(board, &bridge_port) {
+        return HttpResponse::error_json(
+            400,
+            "VALIDATION_ERROR",
+            &format!(
+                "bridge_port 无效（当前机型仅支持 {}）",
+                board.lan_ifnames.join(", ")
+            ),
+            request_id,
+        );
+    }
     let bridge_vlan_mode = extract_json_string(&body, "bridge_vlan_mode")
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
@@ -1454,12 +1488,12 @@ pub fn handle_wan_mode_post(
     };
 
     let paused_secondary = if target_mode == "bridge" {
-        match apply_switch_to_bridge(&mut doc, sysroot, &bridge_port, &bridge_vlan_mode) {
+        match apply_switch_to_bridge(&mut doc, sysroot, board, &bridge_port, &bridge_vlan_mode) {
             Ok(list) => list,
             Err((status, code, msg)) => return HttpResponse::error_json(status, code, &msg, request_id),
         }
     } else {
-        if let Err((status, code, msg)) = apply_switch_to_router(&mut doc, sysroot) {
+        if let Err((status, code, msg)) = apply_switch_to_router(&mut doc, sysroot, board) {
             return HttpResponse::error_json(status, code, &msg, request_id);
         }
         Vec::new()
@@ -1475,7 +1509,7 @@ pub fn handle_wan_mode_post(
         return HttpResponse::error_json(500, "UCI_VALIDATION_ERROR", &e, request_id);
     }
 
-    let new_state = inspect_wan_mode(&doc, sysroot);
+    let new_state = inspect_wan_mode(&doc, sysroot, board);
     let live = is_live_openwrt_sysroot(sysroot);
     let touches_l2br = (new_state.mode == "bridge" && new_state.bridge_upstream == "pon")
         || new_state.mode == "router";
@@ -1985,6 +2019,48 @@ config device
         let br_lan_ports = doc_after.find_device_by_name("br-lan").unwrap().get_list("ports");
         assert!(!br_lan_ports.contains(&"lan2".to_string()), "{br_lan_ports:?}");
         assert!(!br_lan_ports.contains(&"lan4".to_string()), "{br_lan_ports:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wan_mode_hides_and_rejects_lan5_on_4_port_f7005mv3() {
+        let dir = setup_dir("f7_lan5");
+        let board = BoardCapabilities::f7005mv3();
+
+        // A 4-port board (F7005MV3) must never advertise the G100-only lan5.
+        let g = String::from_utf8_lossy(&handle_wan_mode_get(Some(&dir), &board).body).to_string();
+        assert!(
+            g.contains(r#""available_ports":["lan1","lan2","lan3","lan4"]"#),
+            "{g}"
+        );
+        assert!(
+            !g.contains(r#""available_ports":["lan1","lan2","lan3","lan4","lan5"]"#),
+            "{g}"
+        );
+
+        // POST with the nonexistent lan5 must be rejected before any UCI mutation.
+        let bad = handle_wan_mode_post(
+            &make_req(r#"{"mode":"bridge","bridge_port":"lan5"}"#),
+            Some(&dir),
+            &board,
+            "b-f7-lan5",
+        );
+        assert_eq!(bad.status, 400, "{}", String::from_utf8_lossy(&bad.body));
+        assert!(
+            String::from_utf8_lossy(&bad.body).contains("bridge_port 无效"),
+            "{}",
+            String::from_utf8_lossy(&bad.body)
+        );
+
+        // lan4 is a real port on this board and must still be selectable.
+        let ok = handle_wan_mode_post(
+            &make_req(r#"{"mode":"bridge","bridge_port":"lan4"}"#),
+            Some(&dir),
+            &board,
+            "b-f7-lan4",
+        );
+        assert_eq!(ok.status, 200, "{}", String::from_utf8_lossy(&ok.body));
 
         let _ = fs::remove_dir_all(&dir);
     }
