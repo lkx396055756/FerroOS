@@ -27,7 +27,7 @@
 //! - Every live write pre-checks both snippets via `nft -c -f` and rolls back
 //!   atomically if validation or `firewall reload` fails.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -392,20 +392,72 @@ fn read_kallsyms(sysroot: Option<&Path>) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
-fn kallsyms_has_any(kallsyms: &str, needles: &[&str]) -> bool {
-    if kallsyms.is_empty() {
-        return false;
+/// Pre-parsed `/proc/kallsyms` snapshot.
+///
+/// The previous implementation re-scanned the whole symbol table (tens of
+/// thousands of lines) once per probe and allocated `format!("[{needle}]")` for
+/// every symbol × needle pair, which made the cold capability probe on the
+/// router CPU take seconds. Parse the file once into an index and answer all
+/// queries against it in O(1) for exact/module-tag matches and a single linear
+/// prefix pass otherwise.
+struct KallsymsIndex<'a> {
+    symbols: Vec<&'a str>,
+    exact: HashSet<&'a str>,
+    modules: HashSet<&'a str>,
+}
+
+impl<'a> KallsymsIndex<'a> {
+    fn parse(raw: &'a str) -> Self {
+        let mut symbols = Vec::new();
+        let mut exact = HashSet::new();
+        let mut modules = HashSet::new();
+        for line in raw.lines() {
+            let mut parts = line.split_ascii_whitespace();
+            let _addr = parts.next();
+            let _kind = parts.next();
+            let Some(sym) = parts.next() else {
+                continue;
+            };
+            if sym.is_empty() {
+                continue;
+            }
+            if exact.insert(sym) {
+                symbols.push(sym);
+            }
+            if let Some(tag) = parts.next() {
+                if let Some(m) = tag.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+                    if !m.is_empty() {
+                        modules.insert(m);
+                    }
+                }
+            }
+        }
+        Self {
+            symbols,
+            exact,
+            modules,
+        }
     }
-    kallsyms.lines().any(|line| {
-        let mut parts = line.split_ascii_whitespace();
-        let _addr = parts.next();
-        let _kind = parts.next();
-        let sym = parts.next().unwrap_or("");
-        let mod_tag = parts.next().unwrap_or("");
-        needles
+
+    fn is_empty(&self) -> bool {
+        self.symbols.is_empty()
+    }
+
+    /// Mirrors the legacy matcher: symbol equals needle, symbol starts with
+    /// needle, or the symbol belongs to the kernel module named by needle.
+    fn has_any(&self, needles: &[&str]) -> bool {
+        if needles.is_empty() || self.symbols.is_empty() {
+            return false;
+        }
+        for n in needles {
+            if self.exact.contains(*n) || self.modules.contains(*n) {
+                return true;
+            }
+        }
+        self.symbols
             .iter()
-            .any(|&n| sym == n || sym.starts_with(n) || mod_tag == format!("[{n}]"))
-    })
+            .any(|sym| needles.iter().any(|n| sym.starts_with(*n)))
+    }
 }
 
 fn module_loaded_in_sysfs(sysroot: Option<&Path>, module_name: &str) -> bool {
@@ -413,52 +465,64 @@ fn module_loaded_in_sysfs(sysroot: Option<&Path>, module_name: &str) -> bool {
     path.is_dir()
 }
 
-fn module_ko_exists_on_disk(sysroot: Option<&Path>, module_name: &str) -> bool {
-    let target = format!("{module_name}.ko");
-    let lib_mods = resolve_in_sysroot(sysroot, "/lib/modules");
-    let Ok(rd) = fs::read_dir(&lib_mods) else {
-        return false;
-    };
-    let mut stack: Vec<(PathBuf, usize)> = rd
-        .flatten()
-        .map(|e| (e.path(), 0usize))
-        .collect();
-    while let Some((p, depth)) = stack.pop() {
-        if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
-            if fname == target {
-                return true;
-            }
-        }
-        if depth < 4 && p.is_dir() {
-            if let Ok(sub) = fs::read_dir(&p) {
-                for ent in sub.flatten() {
-                    stack.push((ent.path(), depth + 1));
+/// One-pass index of every `.ko` file name under `/lib/modules` (depth 4).
+/// Probing used to walk the module tree afresh for each of the 7 candidate
+/// modules; collect the names once per probe and answer all lookups from a set.
+struct DiskKoIndex {
+    names: HashSet<String>,
+}
+
+impl DiskKoIndex {
+    fn scan(sysroot: Option<&Path>) -> Self {
+        let mut names = HashSet::new();
+        let lib_mods = resolve_in_sysroot(sysroot, "/lib/modules");
+        let Ok(rd) = fs::read_dir(&lib_mods) else {
+            return Self { names };
+        };
+        let mut stack: Vec<(PathBuf, usize)> = rd.flatten().map(|e| (e.path(), 0usize)).collect();
+        while let Some((p, depth)) = stack.pop() {
+            if p.is_file() {
+                if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+                    if fname.ends_with(".ko") {
+                        names.insert(fname.to_string());
+                    }
+                }
+            } else if depth < 4 && p.is_dir() {
+                if let Ok(sub) = fs::read_dir(&p) {
+                    for ent in sub.flatten() {
+                        stack.push((ent.path(), depth + 1));
+                    }
                 }
             }
         }
+        Self { names }
     }
-    false
+
+    fn contains(&self, module_name: &str) -> bool {
+        self.names.contains(&format!("{module_name}.ko"))
+    }
 }
 
 fn probe_ct_helper(
     sysroot: Option<&Path>,
-    kallsyms: &str,
+    kallsyms: &KallsymsIndex<'_>,
+    kos: &DiskKoIndex,
     ct_mod: &'static str,
     nat_mod: &'static str,
     ct_syms: &[&str],
     nat_syms: &[&str],
 ) -> AlgSupportInfo {
     let ct_sysfs = module_loaded_in_sysfs(sysroot, ct_mod);
-    let ct_ksym = kallsyms_has_any(kallsyms, ct_syms);
+    let ct_ksym = kallsyms.has_any(ct_syms);
     let nat_sysfs = module_loaded_in_sysfs(sysroot, nat_mod);
-    let nat_ksym = kallsyms_has_any(kallsyms, nat_syms);
+    let nat_ksym = kallsyms.has_any(nat_syms);
     let nat_loaded = nat_sysfs || nat_ksym;
 
     let state = if ct_sysfs {
         AlgKernelState::Loaded
     } else if ct_ksym {
         AlgKernelState::Builtin
-    } else if module_ko_exists_on_disk(sysroot, ct_mod) {
+    } else if kos.contains(ct_mod) {
         AlgKernelState::Loadable
     } else {
         AlgKernelState::Unsupported
@@ -473,13 +537,17 @@ fn probe_ct_helper(
     }
 }
 
-/// Live kernel capability probing reads the whole `/proc/kallsyms`, walks
-/// `/sys/module/*` and recursively scans `/lib/modules/*` on every call. Cache
-/// the result briefly for live sysroot so opening the LAN Guard / ALG tabs (or
-/// repeated firewall page refreshes) never blocks on a full kernel symbol scan.
+/// Live kernel capability probing reads `/proc/kallsyms`, stats `/sys/module/*`
+/// and walks `/lib/modules/*`. Cache the result for live sysroot so opening the
+/// LAN Guard / ALG tabs (or repeated firewall page refreshes) never blocks on a
+/// fresh probe. Static module availability never changes at runtime; the only
+/// mutable part (`loaded` vs `loadable`) changes after `modprobe`, and every
+/// write path invalidates the cache explicitly. A cold probe is also serialized
+/// so concurrent requests share one scan instead of repeating it.
 /// Test sysroots (`Some(path)`) always probe fresh to keep unit tests isolated.
-const KERNEL_CAPS_CACHE_TTL: Duration = Duration::from_secs(30);
+const KERNEL_CAPS_CACHE_TTL: Duration = Duration::from_secs(3600);
 static KERNEL_CAPS_CACHE: Mutex<Option<(Instant, KernelGuardCapabilities)>> = Mutex::new(None);
+static KERNEL_CAPS_PROBE_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) fn invalidate_kernel_caps_cache() {
     if let Ok(mut guard) = KERNEL_CAPS_CACHE.lock() {
@@ -487,15 +555,27 @@ pub(crate) fn invalidate_kernel_caps_cache() {
     }
 }
 
+fn cached_kernel_caps_fresh() -> Option<KernelGuardCapabilities> {
+    let now = Instant::now();
+    let guard = KERNEL_CAPS_CACHE.lock().ok()?;
+    if let Some((ts, ref caps)) = *guard {
+        if now.saturating_duration_since(ts) < KERNEL_CAPS_CACHE_TTL {
+            return Some(caps.clone());
+        }
+    }
+    None
+}
+
 pub fn probe_kernel_capabilities(sysroot: Option<&Path>) -> KernelGuardCapabilities {
     if sysroot.is_none() {
-        let now = Instant::now();
-        if let Ok(guard) = KERNEL_CAPS_CACHE.lock() {
-            if let Some((ts, ref caps)) = *guard {
-                if now.saturating_duration_since(ts) < KERNEL_CAPS_CACHE_TTL {
-                    return caps.clone();
-                }
-            }
+        if let Some(caps) = cached_kernel_caps_fresh() {
+            return caps;
+        }
+        let _probe_guard = KERNEL_CAPS_PROBE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(caps) = cached_kernel_caps_fresh() {
+            return caps;
         }
     }
     let caps = probe_kernel_capabilities_uncached(sysroot);
@@ -508,32 +588,31 @@ pub fn probe_kernel_capabilities(sysroot: Option<&Path>) -> KernelGuardCapabilit
 }
 
 fn probe_kernel_capabilities_uncached(sysroot: Option<&Path>) -> KernelGuardCapabilities {
-    let kallsyms = read_kallsyms(sysroot);
+    let kallsyms_raw = read_kallsyms(sysroot);
+    let kallsyms = KallsymsIndex::parse(&kallsyms_raw);
+    let kos = DiskKoIndex::scan(sysroot);
 
     let inet_nft_supported = module_loaded_in_sysfs(sysroot, "nf_tables")
-        || kallsyms_has_any(&kallsyms, &["nft_register_expr", "nf_tables"])
+        || kallsyms.has_any(&["nft_register_expr", "nf_tables"])
         || resolve_in_sysroot(sysroot, "/usr/sbin/nft").exists()
         || resolve_in_sysroot(sysroot, "/etc/nftables.d").is_dir();
 
     let bridge_meta_supported = module_loaded_in_sysfs(sysroot, "nft_meta_bridge")
-        || kallsyms_has_any(&kallsyms, &["nft_meta_bridge", "nft_bridge_meta"])
-        || module_ko_exists_on_disk(sysroot, "nft_meta_bridge");
+        || kallsyms.has_any(&["nft_meta_bridge", "nft_bridge_meta"])
+        || kos.contains("nft_meta_bridge");
 
     let bridge_nft_supported = bridge_meta_supported
         || module_loaded_in_sysfs(sysroot, "nf_tables_bridge")
-        || kallsyms_has_any(
-            &kallsyms,
-            &[
-                "nft_do_chain_bridge",
-                "nft_chain_filter_bridge",
-                "nf_tables_bridge",
-            ],
-        )
-        || module_ko_exists_on_disk(sysroot, "nf_tables_bridge");
+        || kallsyms.has_any(&[
+            "nft_do_chain_bridge",
+            "nft_chain_filter_bridge",
+            "nf_tables_bridge",
+        ])
+        || kos.contains("nf_tables_bridge");
 
     let arp_nft_supported = inet_nft_supported
-        && (kallsyms.is_empty()
-            || kallsyms_has_any(&kallsyms, &["nft_do_chain_arp", "nft_chain_filter_arp"])
+        && (kallsyms_raw.is_empty()
+            || kallsyms.has_any(&["nft_do_chain_arp", "nft_chain_filter_arp"])
             || module_loaded_in_sysfs(sysroot, "nf_tables"));
 
     let passthrough_state = if inet_nft_supported {
@@ -546,6 +625,7 @@ fn probe_kernel_capabilities_uncached(sysroot: Option<&Path>) -> KernelGuardCapa
         ftp: probe_ct_helper(
             sysroot,
             &kallsyms,
+            &kos,
             "nf_conntrack_ftp",
             "nf_nat_ftp",
             &["nf_conntrack_ftp", "nf_ct_ftp_init", "nf_nat_ftp_hook"],
@@ -554,6 +634,7 @@ fn probe_kernel_capabilities_uncached(sysroot: Option<&Path>) -> KernelGuardCapa
         sip: probe_ct_helper(
             sysroot,
             &kallsyms,
+            &kos,
             "nf_conntrack_sip",
             "nf_nat_sip",
             &["nf_conntrack_sip", "ct_sip_parse", "nf_nat_sip_hooks"],
@@ -562,6 +643,7 @@ fn probe_kernel_capabilities_uncached(sysroot: Option<&Path>) -> KernelGuardCapa
         h323: probe_ct_helper(
             sysroot,
             &kallsyms,
+            &kos,
             "nf_conntrack_h323",
             "nf_nat_h323",
             &["nf_conntrack_h323", "nf_conntrack_h323_init", "nat_h245_hook"],
@@ -570,6 +652,7 @@ fn probe_kernel_capabilities_uncached(sysroot: Option<&Path>) -> KernelGuardCapa
         pptp: probe_ct_helper(
             sysroot,
             &kallsyms,
+            &kos,
             "nf_conntrack_pptp",
             "nf_nat_pptp",
             &["nf_conntrack_pptp", "nf_conntrack_pptp_init", "nf_nat_pptp_hook"],
@@ -578,6 +661,7 @@ fn probe_kernel_capabilities_uncached(sysroot: Option<&Path>) -> KernelGuardCapa
         rtsp: probe_ct_helper(
             sysroot,
             &kallsyms,
+            &kos,
             "nf_conntrack_rtsp",
             "nf_nat_rtsp",
             &["nf_conntrack_rtsp", "nf_conntrack_rtsp_init"],
@@ -1641,6 +1725,9 @@ pub(crate) fn restore_on_boot_inner(sysroot: Option<&Path>, live: bool) -> Resul
     if live {
         modprobe_bridge_meta_live(sysroot);
         modprobe_alg_live(&cfg, &caps);
+        // modprobe may have moved modules from `loadable` to `loaded`; the
+        // probe cache must not hand back the pre-modprobe snapshot.
+        invalidate_kernel_caps_cache();
         caps = probe_kernel_capabilities(sysroot);
     }
 
@@ -1792,6 +1879,9 @@ pub fn handle_security_lan_guard_post(
     if live {
         modprobe_bridge_meta_live(sysroot);
         modprobe_alg_live(&next, &caps);
+        // modprobe may have moved modules from `loadable` to `loaded`; the
+        // probe cache must not hand back the pre-modprobe snapshot.
+        invalidate_kernel_caps_cache();
         caps = probe_kernel_capabilities(sysroot);
     }
 
@@ -2579,6 +2669,47 @@ mod tests {
             "must honestly report only 1 permanent entry, not fake 2"
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kallsyms_index_matches_exact_prefix_and_module_tag() {
+        let raw = "\n\
+            0000000000000000 T nf_conntrack_ftp\n\
+            0000000000000000 t nf_nat_ftp_hook\n\
+            0000000000000000 t some_helper\t[nft_meta_bridge]\n\
+            0000000000000000 D nft_meta_bridge\n";
+        let idx = KallsymsIndex::parse(raw);
+        assert!(!idx.is_empty());
+        assert!(idx.has_any(&["nf_conntrack_ftp"]), "exact symbol match");
+        assert!(idx.has_any(&["nf_nat_ftp"]), "prefix symbol match");
+        assert!(idx.has_any(&["nft_meta_bridge"]), "exact symbol match for bridge meta");
+        assert!(idx.has_any(&["some_helper"]), "module tag lookup by module name");
+        assert!(!idx.has_any(&["nf_conntrack_sip", "nf_nat_sip"]));
+        assert!(!idx.has_any(&[]));
+        let empty = KallsymsIndex::parse("");
+        assert!(empty.is_empty());
+        assert!(!empty.has_any(&["anything"]));
+        let mod_only = KallsymsIndex::parse("0000000000000000 t helper\t[only_module]\n");
+        assert!(mod_only.has_any(&["only_module"]), "module tag match must resolve the owner module");
+        assert!(!mod_only.has_any(&["only_mod"]), "module tag match is exact, not prefix");
+    }
+
+    #[test]
+    fn disk_ko_index_collects_nested_modules_once() {
+        let root = PathBuf::from(format!(
+            "/tmp/ferro_sec_guard_koidx_{}_{}",
+            std::process::id(),
+            &random_hex_token()[..6]
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("lib/modules/7.3.10")).unwrap();
+        fs::write(root.join("lib/modules/7.3.10/nf_conntrack_ftp.ko"), b"").unwrap();
+        fs::write(root.join("lib/modules/7.3.10/readme.txt"), b"").unwrap();
+        let idx = DiskKoIndex::scan(Some(&root));
+        assert!(idx.contains("nf_conntrack_ftp"));
+        assert!(!idx.contains("readme.txt"));
+        assert!(!idx.contains("nf_conntrack_sip"));
         let _ = fs::remove_dir_all(&root);
     }
 
