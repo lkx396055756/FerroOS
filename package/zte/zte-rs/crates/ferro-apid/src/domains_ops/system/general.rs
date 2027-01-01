@@ -1263,9 +1263,12 @@ fn strip_klog_level_prefixes(raw: &str) -> String {
             out.push('\n');
         }
         let stripped = if let Some(after_lt) = line.strip_prefix('<') {
-            let max_scan = after_lt.len().min(5);
-            if let Some(gt_pos) = after_lt[..max_scan].find('>') {
-                if gt_pos > 0 && after_lt[..gt_pos].bytes().all(|b| b.is_ascii_digit()) {
+            // Scan bytes only up to 5 ASCII bytes: slicing `after_lt[..max_scan]` directly
+            // can panic if max_scan lands inside a multi-byte UTF-8 character.
+            let bytes = after_lt.as_bytes();
+            let max_scan = bytes.len().min(5);
+            if let Some(gt_pos) = bytes[..max_scan].iter().position(|&b| b == b'>') {
+                if gt_pos > 0 && bytes[..gt_pos].iter().all(|b| b.is_ascii_digit()) {
                     &after_lt[gt_pos + 1..]
                 } else {
                     line
@@ -1790,5 +1793,11 @@ mod klog_tests {
              <not_level>[   13.000000] keep bracket\n\
              plain kernel continuation"
         );
+    }
+
+    #[test]
+    fn strip_klog_level_prefixes_never_slices_inside_multibyte_utf8() {
+        let sample = "<123中文";
+        assert_eq!(strip_klog_level_prefixes(sample), sample);
     }
 }

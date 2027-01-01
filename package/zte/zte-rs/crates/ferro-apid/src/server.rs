@@ -2679,6 +2679,22 @@ fn dispatch_rest(
 
     let board = BoardCapabilities::detect(sysroot);
 
+    // F7005MV3 is a single-WAN wired-only ONU: guest Portal and the LAN PPPoE
+    // server are not part of this product; remove their admin API on this board.
+    if (board.board_id == "f7005mv3" || board.compatible.contains("f7005mv3"))
+        && matches!(
+            req.path.as_str(),
+            "/api/security/portal" | "/api/security/pppoe-server"
+        )
+    {
+        return HttpResponse::error_json(
+            404,
+            "FEATURE_REMOVED",
+            "F7005MV3 不提供接入认证（访客 Portal / PPPoE 拨号服务器）功能",
+            req_id,
+        );
+    }
+
     // 6. Dynamic parameterized routes
     if let Some(rest) = req.path.strip_prefix("/api/clients/") {
         if req.method == "POST" {
@@ -3361,9 +3377,12 @@ fn dispatch_rest(
             handle_system_general_post(req, &shared.tx_state_dir, &board, req_id)
         }
         ("GET", "/api/system/services") => handle_system_services_get(sysroot, &board),
-        ("POST", "/api/system/services") => {
-            handle_system_general_post(req, &shared.tx_state_dir, &board, req_id)
-        }
+        ("POST", "/api/system/services") => HttpResponse::error_json(
+            405,
+            "METHOD_NOT_ALLOWED",
+            "请使用 POST /api/system/services/<name>/<action> 控制服务，或不含 action 的 /api/system/general 保存常规设置",
+            req_id,
+        ),
         ("GET", "/api/system/cron") => handle_system_cron_get(sysroot, &board),
         ("POST", "/api/system/cron") => {
             handle_system_cron_post(req, sysroot, &board, req_id)

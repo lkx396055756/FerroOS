@@ -9,8 +9,9 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
@@ -39,6 +40,30 @@ const BACKUP_RESTORE_PART_NAME: &str = ".ferro-restore.tar.gz.part";
 const REBOOT_AFTER_RESTORE_CMD: &str = "sync && sleep 2 && /sbin/reboot";
 
 static BACKUP_OP_LOCK: Mutex<()> = Mutex::new(());
+static PRIVATE_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Create a unique root-only work directory instead of writing predictable filenames into shared /tmp.
+fn make_private_workdir(work_dir: &Path) -> Result<PathBuf, String> {
+    let seq = PRIVATE_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = work_dir.join(format!(
+        "ferro-backup-{}-{}-{}",
+        std::process::id(),
+        monotonic_ms(),
+        seq
+    ));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("创建私有备份临时目录失败: {e}"))?;
+    Ok(dir)
+}
+
+struct PrivateDirGuard(PathBuf);
+impl Drop for PrivateDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 pub(super) fn has_gzip_magic(bytes: &[u8]) -> bool {
     bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b
@@ -88,8 +113,12 @@ pub(super) fn backup_archive_impl(
     archive_builder: fn(&Path) -> Result<(), String>,
 ) -> HttpResponse {
     let _guard = BACKUP_OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let tmp_path = work_dir.join(BACKUP_ARCHIVE_TMP_NAME);
-    let _ = fs::remove_file(&tmp_path);
+    let pdir = match make_private_workdir(work_dir) {
+        Ok(d) => d,
+        Err(e) => return HttpResponse::error_json(500, "INTERNAL_ERROR", &e, request_id),
+    };
+    let _pdir_guard = PrivateDirGuard(pdir.clone());
+    let tmp_path = pdir.join(BACKUP_ARCHIVE_TMP_NAME);
 
     if let Err(msg) = archive_builder(&tmp_path) {
         let _ = fs::remove_file(&tmp_path);
@@ -225,22 +254,23 @@ pub(super) fn backup_restore_impl(
             request_id,
         );
     }
-    let part_path = work_dir.join(BACKUP_RESTORE_PART_NAME);
-    let restore_path = work_dir.join(BACKUP_RESTORE_TMP_NAME);
-    let _ = fs::remove_file(&part_path);
-    let _ = fs::remove_file(&restore_path);
+    let pdir = match make_private_workdir(work_dir) {
+        Ok(d) => d,
+        Err(e) => return HttpResponse::error_json(500, "INTERNAL_ERROR", &e, request_id),
+    };
+    let _pdir_guard = PrivateDirGuard(pdir.clone());
+    let part_path = pdir.join(BACKUP_RESTORE_PART_NAME);
+    let restore_path = pdir.join(BACKUP_RESTORE_TMP_NAME);
 
     let write_res = (|| -> std::io::Result<()> {
         let mut f = OpenOptions::new()
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .write(true)
+            .mode(0o600)
             .open(&part_path)?;
-        let _ = fs::set_permissions(&part_path, fs::Permissions::from_mode(0o600));
         f.write_all(&req.body)?;
         f.sync_all()?;
         fs::rename(&part_path, &restore_path)?;
-        let _ = fs::set_permissions(&restore_path, fs::Permissions::from_mode(0o600));
         Ok(())
     })();
     if let Err(e) = write_res {

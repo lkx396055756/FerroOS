@@ -27,6 +27,12 @@ export function isSubVisibleForCaps(route, caps) {
   if (route === 'wireless/fttr' && caps.has_fttr === false) return false;
   if (route === 'wireless/mesh' && caps.has_wifi === false && caps.has_fttr === false) return false;
   if (route.startsWith('wireless/') && route !== 'wireless/fttr' && route !== 'wireless/mesh' && caps.has_wifi === false) return false;
+  // F7005MV3 is a single-WAN wired-only ONU: guest Portal / LAN PPPoE server
+  // are not part of this product and the page is hidden.
+  if (
+    (route === 'services/access' || route === 'services/access-pppoe') &&
+    (caps.board_id === 'f7005mv3' || String(caps.compatible || '').includes('f7005mv3'))
+  ) return false;
   return true;
 }
 

@@ -613,7 +613,8 @@ fn is_busybox_binary(path: &Path) -> bool {
 ///    4-char passwords succeed, writes `$6$` SHA-512 hash compatible with musl `crypt_r` & Dropbear);
 /// 2. `/usr/sbin/chpasswd` (fallback for BusyBox `chpasswd` without `-c`);
 /// 3. `/usr/bin/passwd -s <username>` (`shadow-utils --stdin`, single line on stdin, no `/dev/tty`);
-/// 4. BusyBox `/usr/bin/passwd <username>` (ONLY if `/usr/bin/passwd` resolves to `busybox`, 2 lines).
+/// 4. BusyBox `passwd <username>` (only if the executable resolves to `busybox`, 2 lines).
+/// Both `/usr/bin/passwd` and `/bin/passwd` are supported.
 fn set_system_shadow_password(username: &str, new_password: &str) -> Result<(), String> {
     validate_system_username(username)?;
     let mut last_err = "no supported password utility found".to_string();
@@ -635,15 +636,18 @@ fn set_system_shadow_password(username: &str, new_password: &str) -> Result<(), 
         }
     }
 
-    let passwd = Path::new("/usr/bin/passwd");
-    if passwd.exists() {
+    for passwd_bin in ["/usr/bin/passwd", "/bin/passwd"] {
+        let passwd = Path::new(passwd_bin);
+        if !passwd.exists() {
+            continue;
+        }
         if is_busybox_binary(passwd) {
             let mut two_lines = Vec::with_capacity(new_password.len() * 2 + 2);
             two_lines.extend_from_slice(new_password.as_bytes());
             two_lines.push(b'\n');
             two_lines.extend_from_slice(new_password.as_bytes());
             two_lines.push(b'\n');
-            match run_stdin_password_cmd("/usr/bin/passwd", &[username], two_lines) {
+            match run_stdin_password_cmd(passwd_bin, &[username], two_lines) {
                 Ok(()) => return Ok(()),
                 Err(e) => last_err = e,
             }
@@ -651,7 +655,7 @@ fn set_system_shadow_password(username: &str, new_password: &str) -> Result<(), 
             let mut one_line = Vec::with_capacity(new_password.len() + 1);
             one_line.extend_from_slice(new_password.as_bytes());
             one_line.push(b'\n');
-            match run_stdin_password_cmd("/usr/bin/passwd", &["-s", username], one_line) {
+            match run_stdin_password_cmd(passwd_bin, &["-s", username], one_line) {
                 Ok(()) => return Ok(()),
                 Err(e) => last_err = e,
             }

@@ -314,6 +314,23 @@ impl HttpResponse {
         if !has_cache_ctrl {
             out.write_all(b"Cache-Control: no-store\r\n")?;
         }
+        let has_hdr = |name: &str| {
+            self.extra_headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(name))
+        };
+        if !has_hdr("x-content-type-options") {
+            out.write_all(b"X-Content-Type-Options: nosniff\r\n")?;
+        }
+        if !has_hdr("x-frame-options") {
+            out.write_all(b"X-Frame-Options: DENY\r\n")?;
+        }
+        if !has_hdr("referrer-policy") {
+            out.write_all(b"Referrer-Policy: no-referrer\r\n")?;
+        }
+        if !has_hdr("content-security-policy") {
+            out.write_all(b"Content-Security-Policy: frame-ancestors 'none'\r\n")?;
+        }
         out.write_all(b"Connection: close\r\n")?;
         for (k, v) in &self.extra_headers {
             write!(out, "{k}: {v}\r\n")?;

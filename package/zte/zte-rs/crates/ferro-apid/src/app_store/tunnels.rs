@@ -35,6 +35,12 @@ const TAILSCALE_FW4_FWD_TS_LAN: &str = "ferro_ts_to_lan";
 const TAILSCALE_FW4_FWD_LAN_TS: &str = "ferro_lan_to_ts";
 const TAILSCALE_FW4_FWD_TS_WAN: &str = "ferro_ts_to_wan";
 const TAILSCALE_FW4_RULE_UDP: &str = "ferro_ts_wan_udp";
+const TAILSCALE_FW4_RULE_MANAGEMENT: &str = "ferro_ts_management";
+
+fn tailscale_management_only(sysroot: Option<&Path>) -> bool {
+    fs::read_to_string(resolve_path(sysroot, "/tmp/sysinfo/board_name"))
+        .is_ok_and(|board| matches!(board.trim(), "zte,f7005mv3" | "zte,zxhn-f7005mv3"))
+}
 
 // ===========================================================================
 // 1. Tailscale
@@ -480,6 +486,7 @@ pub(super) fn stage_tailscale_fw4_uci(
     let has_wan = doc.sections.iter().any(|s| {
         s.stype == "zone" && s.get_option("name").or(s.name.as_deref()) == Some("wan")
     });
+    let management_only = tailscale_management_only(sysroot);
     let mut changed = false;
 
     if enable {
@@ -517,12 +524,14 @@ pub(super) fn stage_tailscale_fw4_uci(
                 .get_option("name")
                 .map(str::to_string)
                 .unwrap_or_else(|| TAILSCALE_FW4_ZONE_NAME.to_string());
+            let zone_access = if management_only { "REJECT" } else { "ACCEPT" };
+            let masquerade = if management_only { "0" } else { "1" };
             for (k, v) in [
                 ("name", target_name.as_str()),
-                ("input", "ACCEPT"),
+                ("input", zone_access),
                 ("output", "ACCEPT"),
-                ("forward", "ACCEPT"),
-                ("masq", "1"),
+                ("forward", zone_access),
+                ("masq", masquerade),
                 ("mtu_fix", "1"),
             ] {
                 if z.get_option(k) != Some(v) {
@@ -544,6 +553,47 @@ pub(super) fn stage_tailscale_fw4_uci(
             }
             target_name
         };
+
+        if management_only {
+            let before = doc.sections.len();
+            doc.sections.retain(|s| {
+                !matches!(
+                    s.name.as_deref(),
+                    Some(
+                        TAILSCALE_FW4_FWD_TS_LAN
+                            | TAILSCALE_FW4_FWD_LAN_TS
+                            | TAILSCALE_FW4_FWD_TS_WAN
+                            | TAILSCALE_FW4_RULE_UDP
+                    )
+                )
+            });
+            changed |= before != doc.sections.len();
+            if doc.find_named("rule", TAILSCALE_FW4_RULE_MANAGEMENT).is_none() {
+                doc.sections
+                    .push(UciDocSection::new_named("rule", TAILSCALE_FW4_RULE_MANAGEMENT));
+                changed = true;
+            }
+            if let Some(rule) = doc.find_named_mut("rule", TAILSCALE_FW4_RULE_MANAGEMENT) {
+                for (key, value) in [
+                    ("name", "FerroOS-Tailnet-Management"),
+                    ("src", zone_name.as_str()),
+                    ("proto", "tcp"),
+                    ("target", "ACCEPT"),
+                ] {
+                    if rule.get_option(key) != Some(value) {
+                        rule.set_option(key, value);
+                        changed = true;
+                    }
+                }
+                let ports = ["80".to_string(), "443".to_string()];
+                if rule.get_option("dest_port").is_some() || rule.get_list("dest_port") != ports {
+                    rule.delete_option("dest_port");
+                    rule.set_list("dest_port", &ports);
+                    changed = true;
+                }
+            }
+            return (changed.then(|| doc.render()), mode);
+        }
 
         let mut desired_fwds: Vec<(&str, &str, &str)> = vec![
             (TAILSCALE_FW4_FWD_TS_LAN, zone_name.as_str(), "lan"),
@@ -1245,6 +1295,13 @@ pub(super) fn handle_tailscale_post(
                     ));
                 }
                 pref.netfilter_mode = raw_mode;
+            }
+            if tailscale_management_only(sysroot) {
+                pref.advertise_routes.clear();
+                pref.advertise_exit_node = false;
+                pref.accept_routes = false;
+                pref.accept_dns = false;
+                pref.netfilter_mode = "off".to_string();
             }
             let clear_auth_key = root
                 .get("clear_auth_key")
@@ -2209,6 +2266,57 @@ mod tests {
         assert!(!fw2.contains("ferro_ts_wan_udp"), "{fw2}");
         assert!(fw2.contains("config zone 'lan'"), "{fw2}");
         assert!(fw2.contains("config zone 'wan'"), "{fw2}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tailscale_f7005_management_only_restricts_firewall_to_web_ports() {
+        let dir = make_sysroot("ts_fw4_f7005");
+        fs::create_dir_all(dir.join("tmp/sysinfo")).unwrap();
+        fs::write(dir.join("tmp/sysinfo/board_name"), "zte,f7005mv3\n").unwrap();
+        let fw_path = dir.join("etc/config/firewall");
+        fs::create_dir_all(fw_path.parent().unwrap()).unwrap();
+        fs::write(
+            &fw_path,
+            concat!(
+                "config defaults\n",
+                "\toption input 'REJECT'\n",
+                "\toption output 'ACCEPT'\n",
+                "\toption forward 'REJECT'\n\n",
+                "config zone 'lan'\n",
+                "\toption name 'lan'\n",
+                "\tlist network 'lan'\n",
+                "\toption input 'ACCEPT'\n",
+                "\toption output 'ACCEPT'\n",
+                "\toption forward 'ACCEPT'\n\n",
+                "config zone 'wan'\n",
+                "\toption name 'wan'\n",
+                "\tlist network 'wan'\n",
+                "\toption input 'REJECT'\n",
+                "\toption output 'ACCEPT'\n",
+                "\toption forward 'REJECT'\n",
+                "\toption masq '1'\n",
+            ),
+        )
+        .unwrap();
+
+        assert!(reconcile_tailscale_fw4(Some(&dir), true).unwrap());
+        let fw = fs::read_to_string(&fw_path).unwrap();
+        assert!(fw.contains("config zone 'ferro_tailscale'"), "{fw}");
+        assert!(fw.contains("option input 'REJECT'"), "{fw}");
+        assert!(fw.contains("option forward 'REJECT'"), "{fw}");
+        assert!(fw.contains("option masq '0'"), "{fw}");
+        assert!(!fw.contains("ferro_ts_to_lan"), "{fw}");
+        assert!(!fw.contains("ferro_lan_to_ts"), "{fw}");
+        assert!(!fw.contains("ferro_ts_to_wan"), "{fw}");
+        assert!(!fw.contains("ferro_ts_wan_udp"), "{fw}");
+        assert!(fw.contains("config rule 'ferro_ts_management'"), "{fw}");
+        assert!(fw.contains("list dest_port '80'"), "{fw}");
+        assert!(fw.contains("list dest_port '443'"), "{fw}");
+
+        // Idempotent on second reconcile.
+        assert!(!reconcile_tailscale_fw4(Some(&dir), true).unwrap());
 
         let _ = fs::remove_dir_all(&dir);
     }

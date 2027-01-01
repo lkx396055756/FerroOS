@@ -89,6 +89,29 @@ fn resolve_anonymous_uci_ref_idx(doc: &UciDoc, stype: &str, raw_id: &str) -> Opt
     one_based.or(zero_based)
 }
 
+fn firewall_zone_names(sysroot: Option<&Path>) -> Vec<String> {
+    let raw = fs::read_to_string(resolve_in_sysroot(sysroot, "/etc/config/firewall")).unwrap_or_default();
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    UciDoc::parse(&raw)
+        .sections
+        .iter()
+        .filter(|s| s.stype == "zone")
+        .filter_map(|s| {
+            s.get_option("name")
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+fn firewall_zone_exists(zones: &[String], name: &str) -> bool {
+    let z = name.trim();
+    zones.is_empty() || matches!(z, "*" | "any") || zones.iter().any(|x| x == z)
+}
+
 fn is_dmz_section_name(name: &str) -> bool {
     name == "ferro_dmz" || name.starts_with("ferro_dmz_")
 }
@@ -356,7 +379,12 @@ pub fn handle_security_firewall_get(
     w.kv_str("input", defaults.and_then(|d| d.opt("input")).unwrap_or("ACCEPT"));
     w.kv_str("output", defaults.and_then(|d| d.opt("output")).unwrap_or("ACCEPT"));
     w.kv_str("forward", defaults.and_then(|d| d.opt("forward")).unwrap_or("REJECT"));
-    w.kv_bool("synflood_protect", defaults.map(|d| d.opt_bool("synflood_protect", true)).unwrap_or(true));
+    w.kv_bool(
+        "synflood_protect",
+        defaults
+            .map(|d| d.opt_bool("syn_flood", d.opt_bool("synflood_protect", true)))
+            .unwrap_or(true),
+    );
     w.kv_bool("flow_offloading", defaults.map(|d| d.opt_bool("flow_offloading", false)).unwrap_or(false));
     w.kv_bool("flow_offloading_hw", defaults.map(|d| d.opt_bool("flow_offloading_hw", false)).unwrap_or(false));
     w.kv_bool("flow_offloading_xfrm", defaults.is_some_and(|d| d.opt_bool("flow_offloading_xfrm", false)));
@@ -455,6 +483,15 @@ pub fn handle_security_firewall_post(
         if !is_del {
             if !is_valid_uci_ident(&src) {
                 return HttpResponse::error_json(400, "VALIDATION_ERROR", "无效的出站区域 src", request_id);
+            }
+            let zones = firewall_zone_names(sysroot_opt);
+            if !firewall_zone_exists(&zones, &src) {
+                return HttpResponse::error_json(
+                    400,
+                    "VALIDATION_ERROR",
+                    &format!("防火墙区域 '{src}' 不存在于当前配置"),
+                    request_id,
+                );
             }
             if !is_valid_fw_proto(&proto) {
                 return HttpResponse::error_json(400, "VALIDATION_ERROR", "无效的协议 proto", request_id);
@@ -808,11 +845,22 @@ pub fn handle_security_firewall_post(
             }
         }
         for key in ["synflood_protect", "flow_offloading", "flow_offloading_hw"] {
-            if let Some(v) = extract_json_bool_flex(body, key) {
-                sec.set_option(key, if v { "1" } else { "0" });
-                if key.starts_with("flow_offloading") {
-                    touches_core_default = true;
+            let val = if key == "synflood_protect" {
+                extract_json_bool_flex(body, key)
+                    .or_else(|| extract_json_bool_flex(body, "syn_flood"))
+            } else {
+                extract_json_bool_flex(body, key)
+            };
+            if let Some(v) = val {
+                // OpenWrt firewall4 consumes `syn_flood`; keep the JSON field
+                // `synflood_protect` for API compatibility but write the
+                // canonical UCI option (and drop the ignored legacy spelling).
+                let uci_key = if key == "synflood_protect" { "syn_flood" } else { key };
+                if uci_key == "syn_flood" {
+                    sec.delete_option("synflood_protect");
                 }
+                sec.set_option(uci_key, if v { "1" } else { "0" });
+                touches_core_default = true;
             }
         }
         if let Some(v) = extract_json_bool_flex(body, "fullcone") {
@@ -833,7 +881,13 @@ pub fn handle_security_firewall_post(
             }
         }
         for key in ["synflood_protect", "flow_offloading", "flow_offloading_hw"] {
-            if let Some(v) = extract_json_bool_flex(body, key) {
+            let val = if key == "synflood_protect" {
+                extract_json_bool_flex(body, key)
+                    .or_else(|| extract_json_bool_flex(body, "syn_flood"))
+            } else {
+                extract_json_bool_flex(body, key)
+            };
+            if let Some(v) = val {
                 map.insert(
                     key.to_string(),
                     if v { "true" } else { "false" }.to_string(),
@@ -988,6 +1042,14 @@ pub fn handle_security_nat_post(
         if !is_valid_uci_ident(&src_zone) {
             return HttpResponse::error_json(400, "VALIDATION_ERROR", "无效的 DMZ 入站区域 src_zone", request_id);
         }
+        if !firewall_zone_exists(&firewall_zone_names(sysroot_opt), &src_zone) {
+            return HttpResponse::error_json(
+                400,
+                "VALIDATION_ERROR",
+                &format!("DMZ 入站区域 '{src_zone}' 不存在于当前防火墙配置"),
+                request_id,
+            );
+        }
         if enabled && dest_ip.parse::<std::net::Ipv4Addr>().is_err() {
             return HttpResponse::error_json(
                 400,
@@ -1141,6 +1203,15 @@ pub fn handle_security_nat_post(
                 400,
                 "VALIDATION_ERROR",
                 "无效的源/目标防火墙区域名",
+                request_id,
+            );
+        }
+        let zones = firewall_zone_names(sysroot_opt);
+        if !firewall_zone_exists(&zones, &src) || !firewall_zone_exists(&zones, &dest) {
+            return HttpResponse::error_json(
+                400,
+                "VALIDATION_ERROR",
+                &format!("端口转发引用的防火墙区域不存在（可用区域: {}）", zones.join("/")),
                 request_id,
             );
         }
@@ -1430,6 +1501,7 @@ pub fn handle_security_rules_mut(
         .map(|s| normalize_multi_port_spec(s.trim()))
         .unwrap_or_default();
     let enabled = extract_json_bool_flex(body, "enabled").unwrap_or(true);
+    let zones_early = firewall_zone_names(resolve_tx_target(tx_state_dir).sysroot_opt());
 
     if action != "delete" {
         if !is_safe_uci_value(&name) {
@@ -1461,6 +1533,17 @@ pub fn handle_security_rules_mut(
                 400,
                 "VALIDATION_ERROR",
                 "无效的目标区域 dest",
+                request_id,
+            );
+        }
+        let zones = &zones_early;
+        if (!src.is_empty() && !firewall_zone_exists(zones, &src))
+            || (!dest.is_empty() && !firewall_zone_exists(zones, &dest))
+        {
+            return HttpResponse::error_json(
+                400,
+                "VALIDATION_ERROR",
+                &format!("防火墙区域不存在（可用区域: {}）", zones.join("/")),
                 request_id,
             );
         }
@@ -3563,5 +3646,80 @@ config zone 'wan'
         assert_eq!(resolve_anonymous_uci_ref_idx(&doc, "nat", "@nat[0]"), Some(4));
         assert_eq!(resolve_anonymous_uci_ref_idx(&doc, "rule", "@rule[99]"), None);
         assert_eq!(resolve_anonymous_uci_ref_idx(&doc, "nat", "@rule[1]"), None);
+    }
+
+    #[test]
+    fn firewall_defaults_read_and_write_canonical_syn_flood() {
+        let dir = tmp_dir("fw_syn_flood");
+        let sysroot = dir.join("sys");
+        let tx_state = sysroot.join("run/zwrt/tx");
+        fs::create_dir_all(sysroot.join("etc/config")).unwrap();
+        fs::create_dir_all(&tx_state).unwrap();
+        let board = BoardCapabilities::g100s_17n3();
+        let fw_path = sysroot.join("etc/config/firewall");
+        fs::write(
+            &fw_path,
+            "config defaults\n\toption input 'REJECT'\n\toption output 'ACCEPT'\n\toption forward 'REJECT'\n\toption syn_flood '0'\n\nconfig zone 'lan'\n\toption name 'lan'\n\tlist network 'lan'\n\toption input 'ACCEPT'\n\toption output 'ACCEPT'\n\toption forward 'ACCEPT'\n",
+        )
+        .unwrap();
+
+        let get0 = resp_body(&handle_security_firewall_get(Some(&sysroot), 1, &board));
+        assert!(get0.contains(r#""synflood_protect":false"#), "{get0}");
+
+        let on = handle_security_firewall_post(
+            &make_post("/api/security/firewall", r#"{"synflood_protect":true}"#),
+            &tx_state,
+            &board,
+            "syn-on",
+        );
+        assert_eq!(on.status, 200, "{}", resp_body(&on));
+        let fw_on = fs::read_to_string(&fw_path).unwrap();
+        assert!(fw_on.contains("option syn_flood '1'"), "{fw_on}");
+        assert!(!fw_on.contains("option synflood_protect"), "{fw_on}");
+        let get1 = resp_body(&handle_security_firewall_get(Some(&sysroot), 1, &board));
+        assert!(get1.contains(r#""synflood_protect":true"#), "{get1}");
+
+        let off = handle_security_firewall_post(
+            &make_post("/api/security/firewall", r#"{"syn_flood":false}"#),
+            &tx_state,
+            &board,
+            "syn-off",
+        );
+        assert_eq!(off.status, 200, "{}", resp_body(&off));
+        let fw_off = fs::read_to_string(&fw_path).unwrap();
+        assert!(fw_off.contains("option syn_flood '0'"), "{fw_off}");
+        assert!(!fw_off.contains("option synflood_protect"), "{fw_off}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn firewall_rejects_unknown_zone_references() {
+        let dir = tmp_dir("fw_zone_check");
+        let sysroot = dir.join("sys");
+        let tx_state = sysroot.join("run/zwrt/tx");
+        fs::create_dir_all(sysroot.join("etc/config")).unwrap();
+        fs::create_dir_all(&tx_state).unwrap();
+        let board = BoardCapabilities::g100s_17n3();
+        fs::write(
+            sysroot.join("etc/config/firewall"),
+            "config defaults\n\toption input 'REJECT'\n\toption forward 'REJECT'\n\nconfig zone 'lan'\n\toption name 'lan'\n\tlist network 'lan'\n",
+        )
+        .unwrap();
+
+        let bad = handle_security_nat_post(
+            &make_post(
+                "/api/security/nat",
+                r#"{"action":"add","name":"web","proto":"tcp","src":"wan","dest":"lan","src_dport":"8443","dest_ip":"192.168.10.20","dest_port":"443"}"#,
+            ),
+            &tx_state,
+            &board,
+            "nat-bad-zone",
+        );
+        assert_eq!(bad.status, 400, "{}", resp_body(&bad));
+        let body = resp_body(&bad);
+        assert!(body.contains("防火墙区域不存在"), "{body}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

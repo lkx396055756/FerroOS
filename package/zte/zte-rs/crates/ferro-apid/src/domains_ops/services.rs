@@ -29,6 +29,25 @@ use super::shared::{
 
 static TOOL_RUNNING: AtomicBool = AtomicBool::new(false);
 
+fn network_iface_exists(sysroot: Option<&Path>, name: &str) -> bool {
+    let raw = fs::read_to_string(resolve_in_sysroot(sysroot, "/etc/config/network")).unwrap_or_default();
+    if raw.trim().is_empty() {
+        return true;
+    }
+    UciDoc::parse(&raw)
+        .sections
+        .iter()
+        .any(|s| s.stype == "interface" && s.name.as_deref() == Some(name))
+}
+
+fn dhcp_pool_name_allowed(name: &str) -> bool {
+    !matches!(name, "loopback" | "wan_bridge" | "zx201_conduit")
+        && !name.starts_with("wan")
+        && !name.starts_with("pon")
+        && !name.starts_with("zte_pon_")
+        && name != "br-lan"
+}
+
 struct ToolSlotGuard;
 impl Drop for ToolSlotGuard {
     fn drop(&mut self) {
@@ -818,6 +837,14 @@ pub fn handle_services_dhcp_post(
                 400,
                 "VALIDATION_ERROR",
                 "invalid DHCP pool name",
+                request_id,
+            );
+        }
+        if !dhcp_pool_name_allowed(&pool_name) || !network_iface_exists(sysroot_opt, &pool_name) {
+            return HttpResponse::error_json(
+                400,
+                "VALIDATION_ERROR",
+                &format!("DHCP 地址池 '{pool_name}' 不是当前网络中可用的 LAN 接口"),
                 request_id,
             );
         }
@@ -2371,6 +2398,14 @@ pub fn handle_services_routes_post(
             if !is_valid_uci_ident(&iface) {
                 return HttpResponse::error_json(400, "VALIDATION_ERROR", "无效的接口名 interface", request_id);
             }
+            if !network_iface_exists(sysroot_opt, &iface) {
+                return HttpResponse::error_json(
+                    400,
+                    "VALIDATION_ERROR",
+                    &format!("IPv6 静态路由接口 '{iface}' 不存在于 /etc/config/network"),
+                    request_id,
+                );
+            }
             if !is_valid_ipv6_or_cidr(&target6) {
                 return HttpResponse::error_json(
                     400,
@@ -2576,6 +2611,14 @@ pub fn handle_services_routes_post(
                 400,
                 "VALIDATION_ERROR",
                 "无效的接口名 interface",
+                request_id,
+            );
+        }
+        if !network_iface_exists(sysroot_opt, &iface) {
+            return HttpResponse::error_json(
+                400,
+                "VALIDATION_ERROR",
+                &format!("IPv4 静态路由接口 '{iface}' 不存在于 /etc/config/network"),
                 request_id,
             );
         }
@@ -2966,6 +3009,7 @@ fn handle_services_ddns_post_with_cfg(
     let interface_opt = extract_json_string(body, "interface")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let ddns_target_early = resolve_tx_target(tx_state_dir);
     let ip_source_opt = extract_json_string(body, "ip_source")
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
@@ -2976,6 +3020,14 @@ fn handle_services_ddns_post_with_cfg(
                     400,
                     "VALIDATION_ERROR",
                     "invalid DDNS interface name",
+                    request_id,
+                );
+            }
+            if !network_iface_exists(ddns_target_early.sysroot_opt(), iface) {
+                return HttpResponse::error_json(
+                    400,
+                    "VALIDATION_ERROR",
+                    &format!("DDNS 接口 '{iface}' 不存在于 /etc/config/network"),
                     request_id,
                 );
             }

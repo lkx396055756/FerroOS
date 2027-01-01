@@ -165,6 +165,7 @@ pub fn detect_staged_firmware_bytes(sysroot: &Path) -> u64 {
     for rel in [
         "/tmp/sysupgrade.img",
         "/tmp/zte-ota/firmware.bin",
+        "/tmp/zte-ota/ferro-firmware.bin",
         "/tmp/ferro-firmware.bin",
     ] {
         if let Ok(meta) = fs::metadata(resolve_sysroot(sysroot, rel)) {

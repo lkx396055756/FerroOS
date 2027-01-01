@@ -1797,6 +1797,31 @@ pub fn handle_security_lan_guard_post(
 
     let lan_dev = resolve_lan_device(sysroot);
     let available_ports = discover_lan_bridge_ports(sysroot, &lan_dev);
+    let allowed_trusted: BTreeSet<&str> = available_ports
+        .iter()
+        .map(String::as_str)
+        .chain(board.lan_ifnames.iter().copied())
+        .collect();
+    if let Some(bad) = next
+        .trusted_ports
+        .iter()
+        .find(|p| !allowed_trusted.contains(p.as_str()))
+    {
+        return HttpResponse::error_json(
+            400,
+            "INVALID_LAN_GUARD_CONFIG",
+            &format!(
+                "trusted_ports 包含当前机型不存在的网口 '{}'（支持: {}）",
+                bad,
+                if allowed_trusted.is_empty() {
+                    "自动".to_string()
+                } else {
+                    allowed_trusted.iter().copied().collect::<Vec<_>>().join("/")
+                }
+            ),
+            req_id,
+        );
+    }
     let static_arp_entries = collect_dhcp_static_arp_entries(sysroot);
 
     let mut inet_snippet = render_inet_nft_snippet(&next, &caps, &lan_dev);

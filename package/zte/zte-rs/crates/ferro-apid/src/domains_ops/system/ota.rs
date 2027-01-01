@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -30,9 +30,11 @@ use crate::snapshot::BoardCapabilities;
 pub(super) const OTA_UPLOAD_MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 const OTA_HEADROOM_BYTES: u64 = 48 * 1024 * 1024;
 const OTA_FLASH_ERR_LOG_PATH: &str = "/tmp/ferro-flash-err.log";
-pub(super) const OTA_UPLOAD_PART_NAME: &str = "ferro-upload.bin.part";
-pub(super) const OTA_UPLOAD_FINAL_NAME: &str = "ferro-firmware.bin";
-pub(super) const OTA_UPLOAD_META_NAME: &str = "ferro-firmware.meta";
+// Local staging lives inside the root-only 0700 `/tmp/zte-ota` directory (created by
+// the unified transaction lock) instead of world-writable `/tmp` fixed paths.
+pub(super) const OTA_UPLOAD_PART_NAME: &str = "zte-ota/ferro-upload.bin.part";
+pub(super) const OTA_UPLOAD_FINAL_NAME: &str = "zte-ota/ferro-firmware.bin";
+pub(super) const OTA_UPLOAD_META_NAME: &str = "zte-ota/ferro-firmware.meta";
 pub(super) const OTA_ZTE_SUBDIR: &str = "zte-ota";
 pub(super) const OTA_TX_LOCK_REL: &str = "zte-ota/transaction.lock";
 const OTA_HANDOFF_REL: &str = "zte-ota/handoff.json";
@@ -69,24 +71,39 @@ pub(super) fn is_ota_handoff_active(work_dir: &Path) -> bool {
 /// `ferro-upload.bin.part`, `ferro-firmware.meta`, and `zte-ota/firmware.bin*`) while
 /// NEVER touching `transaction.lock`, `handoff.json`, or `state.json`.
 pub(super) fn clean_stale_ota_staging_files(work_dir: &Path) {
+    // Private local staging files (inside root-only /tmp/zte-ota).
     let _ = fs::remove_file(work_dir.join(OTA_UPLOAD_PART_NAME));
     let _ = fs::remove_file(work_dir.join(OTA_UPLOAD_FINAL_NAME));
     let _ = fs::remove_file(work_dir.join(OTA_UPLOAD_META_NAME));
+    // Legacy fixed-path staging files from older images in world-writable /tmp.
     if let Ok(rd) = fs::read_dir(work_dir) {
         for ent in rd.flatten() {
             if let Some(name) = ent.file_name().to_str() {
-                if name.starts_with(OTA_UPLOAD_FINAL_NAME) {
+                if name.starts_with("ferro-firmware.bin")
+                    || name == "ferro-upload.bin.part"
+                    || name == "ferro-firmware.meta"
+                {
                     let _ = fs::remove_file(ent.path());
                 }
             }
         }
     }
-    let zte_ota_dir = work_dir.join(OTA_ZTE_SUBDIR);
-    if let Ok(rd) = fs::read_dir(&zte_ota_dir) {
-        for ent in rd.flatten() {
-            if let Some(name) = ent.file_name().to_str() {
-                if name.starts_with("firmware.bin") {
-                    let _ = fs::remove_file(ent.path());
+    // Online zte-ota staging: never delete a Ready/downloading online image while the
+    // online transaction still reports it as ready_to_flash (state.json would desync).
+    use zte_ota::state::{OtaState, Phase};
+    let online_phase = OtaState::load(None).phase;
+    let online_busy = matches!(
+        online_phase,
+        Phase::Downloading | Phase::Verifying | Phase::Ready | Phase::Flashing
+    );
+    if !online_busy {
+        let zte_ota_dir = work_dir.join(OTA_ZTE_SUBDIR);
+        if let Ok(rd) = fs::read_dir(&zte_ota_dir) {
+            for ent in rd.flatten() {
+                if let Some(name) = ent.file_name().to_str() {
+                    if name.starts_with("firmware.bin") {
+                        let _ = fs::remove_file(ent.path());
+                    }
                 }
             }
         }
@@ -184,7 +201,7 @@ const OTA_HANDOFF_GRACE_SECS: u64 = 60;
 
 /// Reap the spawned sysupgrade child and hold `tx_lock` for `success_grace` if it exited `0`
 /// (`/sbin/sysupgrade` hands off asynchronously via `ubus call system sysupgrade` before
-/// `procd`/`stage2` reads `/tmp/ferro-firmware.bin` and kills `ferro-apid`). Drops `tx_lock`
+/// `procd`/`stage2` reads `/tmp/zte-ota/ferro-firmware.bin` and kills `ferro-apid`). Drops `tx_lock`
 /// immediately on non-zero exit so early failures unblock retries right away.
 pub(super) fn reap_sysupgrade_and_hold_lock(
     mut child: std::process::Child,
@@ -200,7 +217,7 @@ pub(super) fn reap_sysupgrade_and_hold_lock(
 /// Spawn detached session-isolated delayed `/sbin/sysupgrade [-n] <firmware>` without `-F`.
 /// Holds the unified `zte-ota` `FileLock` in a lightweight reaper thread for the lifetime of the
 /// child process PLUS a 60s post-handoff grace window on exit `0` so concurrent Web uploads and
-/// online `zte-ota` operations cannot delete `/tmp/ferro-firmware.bin` before `stage2` reads it.
+/// online `zte-ota` operations cannot delete `/tmp/zte-ota/ferro-firmware.bin` before `stage2` reads it.
 fn spawn_detached_sysupgrade(
     firmware_path: &Path,
     tx_lock: FileLock,
@@ -425,10 +442,11 @@ pub(super) fn ota_upload_impl(
             }
         }
 
+        // Root-only parent dir + create_new avoids symlink/truncate races on shared /tmp.
         let mut f = match OpenOptions::new()
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .write(true)
+            .mode(0o600)
             .open(&part_path)
         {
             Ok(f) => f,
@@ -441,7 +459,6 @@ pub(super) fn ota_upload_impl(
                 );
             }
         };
-        let _ = fs::set_permissions(&part_path, fs::Permissions::from_mode(0o600));
         if !req.body.is_empty() {
             if let Err(e) = f.write_all(&req.body) {
                 let _ = fs::remove_file(&part_path);

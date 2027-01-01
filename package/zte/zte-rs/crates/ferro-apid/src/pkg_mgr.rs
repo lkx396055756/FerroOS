@@ -12,9 +12,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use ferro_common::atomic_io::write_atomic_str;
@@ -2128,8 +2130,23 @@ pub fn handle_system_packages_upload(
         }
     }
 
-    let stage_dir = resolve_path(sysroot, "/tmp/ferro-apk-upload");
-    if let Err(e) = fs::create_dir_all(&stage_dir) {
+    static APK_STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
+    let tmp_root = resolve_path(sysroot, "/tmp");
+    if let Err(e) = fs::create_dir_all(&tmp_root) {
+        return HttpResponse::error_json(
+            500,
+            "IO_ERROR",
+            &format!("无法创建临时目录: {e}"),
+            request_id,
+        );
+    }
+    let stage_dir = tmp_root.join(format!(
+        "ferro-apk-{}-{}-{}",
+        std::process::id(),
+        monotonic_ms(),
+        APK_STAGE_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&stage_dir) {
         return HttpResponse::error_json(
             500,
             "IO_ERROR",
@@ -2137,10 +2154,21 @@ pub fn handle_system_packages_upload(
             request_id,
         );
     }
+    struct ApkStageGuard(PathBuf);
+    impl Drop for ApkStageGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _stage_guard = ApkStageGuard(stage_dir.clone());
     let stage_path = stage_dir.join(&base_name);
-    let _ = fs::remove_file(&stage_path);
-    if let Err(e) = fs::write(&stage_path, &req.body) {
-        let _ = fs::remove_file(&stage_path);
+    let write_res = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&stage_path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &req.body));
+    if let Err(e) = write_res {
         return HttpResponse::error_json(
             500,
             "IO_ERROR",

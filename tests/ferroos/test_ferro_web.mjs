@@ -5301,6 +5301,17 @@ test('FerroOS Multi-Board UI Gating: hides unavailable PON/FTTR/Wi-Fi tabs, rend
     assert.ok(!filterDomainsForCaps(x86Caps).some((d) => d.key === 'wireless'));
     assert.equal(filterSubmenusForCaps('wireless', x86Caps).length, 0);
 
+    // 3b. F7005MV3 (wired-only, single-WAN): hides access-auth (guest portal / PPPoE server)
+    const f7005Caps = {
+      board_id: 'f7005mv3', compatible: 'zte,f7005mv3', has_pon: true, has_fttr: false, has_wifi: false,
+      npu_backend: 'zx279133', crypto_backend: 'bttl_sec',
+    };
+    assert.equal(isSubVisibleForCaps('services/access', f7005Caps), false);
+    assert.equal(isSubVisibleForCaps('services/access-pppoe', f7005Caps), false);
+    assert.ok(!filterSubmenusForCaps('services', f7005Caps).some((it) => it.route === 'services/access'));
+    assert.ok(!getSearchableRoutes(f7005Caps).some((r) => r.route === 'services/access'));
+    assert.equal(isSubVisibleForCaps('services/access', g100Caps), true);
+
     // 4. Overview dynamic ports & topology gating on BPI-R4 (no fake PON/FTTR/LAN5)
     const store = createStore();
     store.setState({ capabilities: bpiCaps, auth: { authenticated: true } });
