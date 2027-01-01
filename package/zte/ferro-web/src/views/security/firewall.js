@@ -87,7 +87,7 @@ function openRuleModal(ctx, ex, zones, reload, track = passTrack) {
   const zoneDesc = (v) => (v === '*' ? '任意区域 (*)' : v ? v.toUpperCase() : '路由器本机');
 
   const submit = (name, dport) => track(async () => {
-    await ctx.api.post(`${SEC_API}rules`, { action: edit ? 'edit' : 'add', id: edit ? (ex.id || ex.name) : name, name, src: srcS.value, dest: dstS.value, proto: proS.value, family: ex?.family || '', dest_port: dport, target: tgtS.value, enabled: enSw.chk.checked }, LONG_OPTS);
+    await ctx.api.post(`${SEC_API}rules`, { action: edit ? 'edit' : 'add', id: edit ? (ex.name || ex.id) : name, name, src: srcS.value, dest: dstS.value, proto: proS.value, family: ex?.family || '', dest_port: dport, target: tgtS.value, enabled: enSw.chk.checked }, LONG_OPTS);
     ctx.store.closeModal(); ctx.store.toast(`规则「${name}」已${edit ? '更新' : '添加'}`, 'ok'); await reload();
   });
   const normalLabel = edit ? '保存规则' : '添加规则';
@@ -132,7 +132,7 @@ function openSnatModal(ctx, ex, zones, reload, track = passTrack) {
     if (di && !validIpOrCidr(di)) return warn(ctx, '目标地址无效', dIp);
     if (tgtS.value === 'SNAT' && !validIpAddr(ni)) return warn(ctx, 'SNAT 须填有效 IP 地址', nIp);
     if (np && !validPortSpec(np, false)) return warn(ctx, '端口须为单端口或范围', nPt);
-    await track(() => postAct(ctx, `${SEC_API}firewall`, { action: edit ? 'edit_snat' : 'add_snat', id: edit ? (ex.id || ex.name) : name, name, src: srcS.value, proto: proS.value, family: ex?.family || '', src_ip: si, dest_ip: di, target: tgtS.value, snat_ip: tgtS.value === 'SNAT' ? ni : '', snat_port: np, enabled: enSw.chk.checked }, `SNAT「${name}」已${edit ? '更新' : '添加'}`, async () => { ctx.store.closeModal(); await reload(); }, saveB));
+    await track(() => postAct(ctx, `${SEC_API}firewall`, { action: edit ? 'edit_snat' : 'add_snat', id: edit ? (ex.name || ex.id) : name, name, src: srcS.value, proto: proS.value, family: ex?.family || '', src_ip: si, dest_ip: di, target: tgtS.value, snat_ip: tgtS.value === 'SNAT' ? ni : '', snat_port: np, enabled: enSw.chk.checked }, `SNAT「${name}」已${edit ? '更新' : '添加'}`, async () => { ctx.store.closeModal(); await reload(); }, saveB));
   });
   ctx.store.openModal(edit ? `编辑 SNAT · ${ex.name || ex.id}` : '新建 SNAT 规则', stk(fgrid(mkField('规则名称', nameIn), mkField('出站区域', srcS), mkField('协议', proS), mkField('转换方式', tgtS)), fgrid(mkField('匹配源地址', sIp), mkField('匹配目标地址', dIp), mkField('重写源 IP', nIp), mkField('重写端口', nPt)), enSw.row), mkFoot(ctx, saveB));
 }
@@ -250,12 +250,12 @@ export async function renderFirewallView(ctx, subRoute = '') {
           { label: '协议', mono: true, render: (r) => h('span', { class: 'sec-chip' }, protoLbl(r.proto)) },
           { label: '目标端口', mono: true, render: (r) => r.dest_port || '全部端口' },
           { label: '动作', render: (r) => policyB(r.target) },
-          toggleCell(ctx, `${SEC_API}rules`, (r, next) => ({ action: 'edit', id: r.id || r.name, name: r.name || r.id, src: String(r.src ?? ''), dest: String(r.dest ?? ''), proto: r.proto || 'all', family: r.family || '', dest_port: r.dest_port || '', target: r.target || 'ACCEPT', enabled: next }), (r) => `规则「${r.name || r.id}」`, reload, rp, track),
+          toggleCell(ctx, `${SEC_API}rules`, (r, next) => ({ action: 'edit', id: r.name || r.id, name: r.name || r.id, src: String(r.src ?? ''), dest: String(r.dest ?? ''), proto: r.proto || 'all', family: r.family || '', dest_port: r.dest_port || '', target: r.target || 'ACCEPT', enabled: next }), (r) => `规则「${r.name || r.id}」`, reload, rp, track),
           {
             label: '操作', align: 'right',
             render: (r) => editDel(() => openRuleModal(ctx, r, zones, reload, track), sBtn('删除', 'btn-sm btn-danger', () => confirmModal(ctx, {
               title: '删除通信规则', message: `确定删除「${r.name || r.id}」吗？`,
-              onConfirm: () => track(async () => { const id = r.id || r.name; await ctx.api.del(`${SEC_API}rules?id=${encodeURIComponent(id)}`, { id, name: r.name || id, action: 'delete' }, LONG_OPTS); ctx.store.toast(`已删除 ${r.name || id}`, 'ok'); await reload(); }),
+              onConfirm: () => track(async () => { const id = r.name || r.id; await ctx.api.del(`${SEC_API}rules?id=${encodeURIComponent(id)}`, { id, name: r.name || id, action: 'delete' }, LONG_OPTS); ctx.store.toast(`已删除 ${r.name || id}`, 'ok'); await reload(); }),
             }), rp, { style: ACT_BTN_STYLE }), rp),
           },
         ], rules, '暂无自定义防火墙通信规则')) : renderLoadError('通信规则加载失败', rRes.reason, reload));
@@ -275,8 +275,8 @@ export async function renderFirewallView(ctx, subRoute = '') {
           { label: '协议', mono: true, render: (r) => h('span', { class: 'sec-chip' }, protoLbl(r.proto || 'all')) },
           { label: '源 → 目标', mono: true, render: (r) => `${r.src_ip || '任意'} → ${r.dest_ip || '任意'}` },
           { label: '转换方式', render: (r) => rowBox(6, renderBadge(r.target === 'MASQUERADE' ? 'ok' : 'info', r.target || 'SNAT'), r.snat_ip ? h('span', { class: 'mono t-caption' }, `${r.snat_ip}${r.snat_port ? `:${r.snat_port}` : ''}`) : null) },
-          toggleCell(ctx, `${SEC_API}firewall`, (r, next) => ({ action: 'edit_snat', id: r.id || r.name, name: r.name || r.id, src: r.src || 'wan', proto: r.proto || 'all', src_ip: r.src_ip || '', dest_ip: r.dest_ip || '', target: r.target || 'SNAT', snat_ip: r.snat_ip || '', snat_port: r.snat_port || '', enabled: next }), (r) => `SNAT「${r.name || r.id}」`, reload, rp, track),
-          { label: '操作', align: 'right', render: (r) => editDel(() => openSnatModal(ctx, r, zones, reload, track), trackedCfmBtn(track, ctx, '删除', '删除 SNAT', `确定删除「${r.name || r.id}」吗？`, `${SEC_API}firewall`, { action: 'del_snat', id: r.id || r.name, name: r.name || r.id }, `已删除 ${r.name || r.id}`, reload, rp), rp) },
+          toggleCell(ctx, `${SEC_API}firewall`, (r, next) => ({ action: 'edit_snat', id: r.name || r.id, name: r.name || r.id, src: r.src || 'wan', proto: r.proto || 'all', src_ip: r.src_ip || '', dest_ip: r.dest_ip || '', target: r.target || 'SNAT', snat_ip: r.snat_ip || '', snat_port: r.snat_port || '', enabled: next }), (r) => `SNAT「${r.name || r.id}」`, reload, rp, track),
+          { label: '操作', align: 'right', render: (r) => editDel(() => openSnatModal(ctx, r, zones, reload, track), trackedCfmBtn(track, ctx, '删除', '删除 SNAT', `确定删除「${r.name || r.id}」吗？`, `${SEC_API}firewall`, { action: 'del_snat', id: r.name || r.id, name: r.name || r.id }, `已删除 ${r.name || r.id}`, reload, rp), rp) },
         ], snat, '暂无 SNAT 源地址转换规则')));
       }
     };
@@ -323,9 +323,11 @@ export async function renderFirewallView(ctx, subRoute = '') {
         bodyHost.appendChild(rulesPane);
       } else if (topTab === 'languard') {
         lanGuard.setSection('guard');
+        if (!lanGuard._loaded) { lanGuard._loaded = true; lanGuard.refresh(); }
         bodyHost.appendChild(lanGuard.el);
       } else if (topTab === 'alg') {
         lanGuard.setSection('alg');
+        if (!lanGuard._loaded) { lanGuard._loaded = true; lanGuard.refresh(); }
         bodyHost.appendChild(lanGuard.el);
       } else if (gateSec) {
         bodyHost.appendChild(gateSec.el);
@@ -352,7 +354,8 @@ export async function renderFirewallView(ctx, subRoute = '') {
   host._cleanup = () => { disposed = true; gateSec?.el?._cleanup?.(); prevCleanup?.(); };
   host._sseBusy = () => localDirty || lanGuard.isDirty() || Boolean(gateSec?.isDirty?.()) || busy() || Boolean(host.querySelector?.('.bench-readout[open]'));
   if (topTab === 'ips') await ensureGateSec();
-  const tasks = [refresh(), lanGuard.refresh()];
+  const tasks = [refresh()];
+  if (topTab === 'languard' || topTab === 'alg') tasks.push(lanGuard.refresh());
   if (gateSec) tasks.push(loadGateSecOnce());
   await Promise.all(tasks);
   return host;

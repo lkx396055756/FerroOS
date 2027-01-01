@@ -53,7 +53,7 @@ export function createSilentSyncController({
     const st = store.getState();
     const activeNode = viewHost.firstChild;
     if (!activeNode || activeNode._handlesSse === true) return;
-    if (st.livePaused || isLogoutOpen() || isViewDirty() || Boolean(activeNode._sseBusy?.()) || isUserBusyIn(viewHost, buildCtx())) return;
+    if (st.livePaused || st.modal?.open || st.drawer?.open || st.cmdkOpen || isLogoutOpen() || isViewDirty() || Boolean(activeNode._sseBusy?.()) || isUserBusyIn(viewHost, buildCtx())) return;
 
     const { renderSeq: seq, lastRenderRouteKey: routeKey } = getRenderState();
     silentRefreshInFlight = true;

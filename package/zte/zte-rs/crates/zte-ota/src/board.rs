@@ -405,6 +405,9 @@ pub fn normalize_board(raw: &str) -> String {
         "zte_f7015tv3" | "zte,zxhn-f7015tv3" | "zte_zxhn-f7015tv3" => {
             "zte,f7015tv3".to_string()
         }
+        "zte,f7005mv3" | "zte_f7005mv3" | "zte,zxhn-f7005mv3" | "zte_zxhn-f7005mv3" => {
+            "zte,f7005mv3".to_string()
+        }
         "zte_f7715tv3" => "zte,f7715tv3".to_string(),
         // Preserve Syzygy brick-prevention guard: NEVER normalize zte,g7615-cmcc or zte,hx5-fm1pro.
         "zte,g7615" | "zte_g7615" | "zte,g7615-cu" | "zte_g7615-cu" | "zte,g7615-ct"
@@ -537,6 +540,7 @@ pub fn board_display_label(board: &str) -> &'static str {
         "zte,g100p-17n6" => "ZTE G100P-17N6",
         "zte,g7715v5" => "ZTE ZXHN G7715V5 (256M)",
         "zte,f7015tv3" => "ZTE ZXHN F7015TV3",
+        "zte,f7005mv3" => "ZTE ZXHN F7005MV3",
         "zte,f7715tv3" => "ZTE F7715TV3 (256M)",
         "zte,g7615" => "ZTE ZXHN G7615 (ZX279132)",
         "zte,g7615a" => "ZTE ZXHN G7615A (ZX279132)",
@@ -1345,6 +1349,25 @@ fn infer_compat_version_inner(
                 )
             }
         }
+        "zte,f7005mv3" => {
+            // F7005MV3 (vid=5) 256 MiB SPI-NAND: 16 MiB kernel @ 0x00700000 +
+            // 233 MiB shared UBI @ 0x01700000 (distinct from F7015TV3 0x00900000/0x01900000).
+            let offsets_ok = match (koff, uoff) {
+                (Some(ko), Some(uo)) => ko == 0x0070_0000 && uo == 0x0170_0000,
+                _ => true,
+            };
+            if rescue.is_none() && valid_g100_peb && offsets_ok && u.size == 0x0e90_0000 {
+                (
+                    Some("1.0".to_string()),
+                    "256 MiB SPI-NAND / 233 MiB UBI layout (compat 1.0)".to_string(),
+                )
+            } else {
+                (
+                    None,
+                    format!("Unsupported F7005MV3 256M UBI layout (ubi=0x{:08x})", u.size),
+                )
+            }
+        }
         "zte,f7715tv3" => {
             if rescue.is_none() && u.size == 0x0d50_0000 {
                 (
@@ -2027,6 +2050,66 @@ mod tests {
         ] {
             assert_eq!(infer_compat_version(id, &parse_proc_mtd(bad)).0, None, "{bad}");
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_f7005mv3_233m_ubi_compat_1_0_and_rejects_f7015tv3_offsets() {
+        assert_eq!(normalize_board("zte,zxhn-f7005mv3"), "zte,f7005mv3");
+        assert_eq!(normalize_board("ZTE_F7005MV3"), "zte,f7005mv3");
+        assert_eq!(normalize_board("zte,f7005mv3"), "zte,f7005mv3");
+        assert_eq!(board_display_label("zte,f7005mv3"), "ZTE ZXHN F7005MV3");
+
+        let root = temp_root("f7005mv3-233m");
+        fs::write(
+            root.join("proc/device-tree/compatible"),
+            b"zte,f7005mv3\0zte,zx279133\0",
+        )
+        .unwrap();
+        fs::write(
+            root.join("proc/mtd"),
+            "dev:    size   erasesize  name\n\
+             mtd0: 00300000 00020000 \"u-boot\"\n\
+             mtd1: 00200000 00020000 \"others\"\n\
+             mtd2: 00200000 00020000 \"parameter tags\"\n\
+             mtd3: 01000000 00020000 \"kernel\"\n\
+             mtd4: 0e900000 00020000 \"ubi\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("sys/class/mtd/mtd3")).unwrap();
+        fs::create_dir_all(root.join("sys/class/mtd/mtd4")).unwrap();
+        fs::write(
+            root.join("sys/class/mtd/mtd3/offset"),
+            format!("{}\n", 0x0070_0000u64),
+        )
+        .unwrap();
+        fs::write(
+            root.join("sys/class/mtd/mtd4/offset"),
+            format!("{}\n", 0x0170_0000u64),
+        )
+        .unwrap();
+        fs::write(
+            root.join("proc/meminfo"),
+            "MemTotal:        482752 kB\nMemFree:         350000 kB\nMemAvailable:    420000 kB\n",
+        )
+        .unwrap();
+
+        let dev = detect_device(Some(&root));
+        assert_eq!(dev.board, "zte,f7005mv3");
+        assert_eq!(dev.board_label, "ZTE ZXHN F7005MV3");
+        assert_eq!(dev.compat_version.as_deref(), Some("1.0"));
+        assert_eq!(dev.flash_topology, FlashTopology::SingleUbiNoRescue);
+        assert!(dev.layout_description.contains("233 MiB UBI"));
+
+        // Cross-board guard: F7015TV3 offsets/size MUST NOT satisfy F7005MV3.
+        let f7015_mtd = "dev:    size   erasesize  name\n\
+             mtd3: 01000000 00020000 \"kernel\"\n\
+             mtd4: 0e600000 00020000 \"ubi\"\n";
+        assert_eq!(
+            infer_compat_version("zte,f7005mv3", &parse_proc_mtd(f7015_mtd)).0,
+            None
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

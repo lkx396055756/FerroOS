@@ -1140,6 +1140,68 @@ pub const BOARD_F7015TV3: BoardProfile = BoardProfile {
     has_usb3: false,
 };
 
+/// ZTE ZXHN F7005MV3 (China Mobile HW V3.0, vid=5): ZX279133 + 512 MiB DDR3 +
+/// 256 MiB SPI-NAND (16 MiB kernel @ 0x00700000 + 233 MiB shared UBI @ 0x01700000),
+/// RTL8221B 2.5GbE + 3x 1GbE, GN28L96/GN28L97 XG-PON BOSA on bitbang `pon_i2c`
+/// (gpio0.9 SCL / gpio0.10 SDA), 1x USB 3.0 + 1x USB 2.0, wired-only (no Wi-Fi / no FTTR).
+pub const BOARD_F7005MV3: BoardProfile = BoardProfile {
+    compatible: "zte,f7005mv3",
+    aliases: &["zte,zxhn-f7005mv3", "f7005mv3"],
+    model: "ZTE ZXHN F7005MV3",
+    board_vid: 5,
+    soc: SocFamily::Zx279133,
+    ram_mb: 512,
+    flash: FlashLayout {
+        flash_mb: 256,
+        ubi_mb: 233,
+        kernel_mb: 16,
+        kernel_offset: 0x0070_0000,
+        ubi_offset: 0x0170_0000,
+        peb_kib: 128,
+        compat_version: "1.0",
+        paramtag_mtd: "parameter tags",
+        wlan_mtd: "",
+    },
+    optical: OpticalBusSpec {
+        upstream_i2c_bus: 0,
+        upstream_bosa_chip: "GN28L97",
+        upstream_i2c_addr: 0x50,
+        txp_gpio: "gpio2.2",
+        pon_power_gpio: None,
+        fttr_i2c_bus: None,
+        fttr_bosa_chip: None,
+        fttr_i2c_addr: None,
+        fttr_cal_file: None,
+        companion_chip: None,
+        companion_spi_bus: None,
+    },
+    wifi: WifiSpec {
+        chipset: "none",
+        standard: "none",
+        pci_id: "",
+        caldata_source: "",
+        eeprom_file: "",
+        woe_supported: false,
+        woe_tcf_supported: false,
+        woe_ext_desc_32b: false,
+        mlo_supported: false,
+        max_24g_bw_mhz: 0,
+        max_5g_bw_mhz: 0,
+    },
+    thermal_cpu: ThermalCpuSpec {
+        hwmon_name: "zx279133_pvt",
+        fixed_vcore_rail: true,
+        min_cpu_mhz: 500,
+        max_cpu_mhz: 1200,
+        blocked_mhz: BLOCKED_1300_1400,
+        throttle_temp_c: 85,
+        critical_temp_c: 100,
+    },
+    ports: QUAD_PORT_2P5G_PORTS,
+    has_usb2: true,
+    has_usb3: true,
+};
+
 pub const BOARD_YOUHUA_PT1500_H10: BoardProfile = BoardProfile {
     compatible: "youhua,pt1500-h10-2p5g",
     aliases: &[
@@ -1372,6 +1434,7 @@ pub static ALL_BOARDS: &[BoardProfile] = &[
     BOARD_G100S_17N3,
     BOARD_G100P_17N3_256M,
     BOARD_F7015TV3,
+    BOARD_F7005MV3,
     BOARD_F7715TV3,
     BOARD_G100P_17N6,
     BOARD_G7615V2,

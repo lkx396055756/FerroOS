@@ -579,6 +579,11 @@ impl BoardCapabilities {
                     matched_board = true;
                     break;
                 }
+                "zte,f7005mv3" | "zte,zxhn-f7005mv3" => {
+                    base = Self::f7005mv3();
+                    matched_board = true;
+                    break;
+                }
                 "bananapi,bpi-r4" | "bananapi_bpi-r4" => {
                     base = Self::bpi_r4();
                     matched_board = true;
@@ -1566,6 +1571,79 @@ impl BoardCapabilities {
         }
     }
 
+    /// ZTE ZXHN F7005MV3 (China Mobile HW V3.0, vid=5): ZX279133 · 512 MiB DDR3 ·
+    /// 256 MiB SPI-NAND (16 MiB kernel @ 0x00700000 + 233 MiB shared UBI @ 0x01700000) ·
+    /// RTL8221B 2.5GbE + 3x 1GbE · GN28L96/GN28L97 XG-PON BOSA on bitbang `pon_i2c` ·
+    /// 1x USB 3.0 + 1x USB 2.0 · wired-only (no Wi-Fi / no FTTR).
+    pub fn f7005mv3() -> Self {
+        Self {
+            board_id: "f7005mv3".to_string(),
+            compatible: "zte,f7005mv3".to_string(),
+            model: "ZTE ZXHN F7005MV3".to_string(),
+            board_vid: Some(5),
+            soc_family: "zx279133",
+            soc_model: "ZX279133",
+            target: "zte/zx279133",
+            cpu_cores: 2,
+            compat_version: "1.0".to_string(),
+            flash_topology: FlashTopology::SingleUbiNoRescue,
+            supports_automatic_slot_rollback: false,
+            kernel_partition_bytes: KERNEL_PARTITION_BYTES,
+            fit_hard_limit_bytes: FIT_HARD_LIMIT_BYTES,
+            board_maturity: SupportLevel::Experimental,
+            ram_mib: 512,
+            flash_mib: 256,
+            ubi_mib: 233,
+            non_cma_ram_mib: 471.44,
+            tcf_pool_mib: 0,
+            cpu_opp_max_mhz: 1200,
+            hw_rate_slots_max: MAX_HW_RATE_SLOTS,
+            slot_33_policy: "reject_default",
+            npu_backend: "zx279133",
+            pe_free_for_wired_offload: 0,
+            crypto_backend: "bttl_sec",
+            usb_wan_d22: SupportLevel::Unsupported,
+            usb_wan_d22_status: UsbWanOffload::UnsupportedPlatformTopology.as_str().to_string(),
+            usb_wan_d22_reason: "no_external_usb_port".to_string(),
+            fttr_uni56: SupportLevel::Unsupported,
+            fttr_vlan_aware_tx: false,
+            fttr_live_onu_verified: false,
+            fttr_matrix: FttrCapabilityMatrix::for_board(FttrBoardId::Unknown(
+                "f7005mv3".to_string(),
+            )),
+            olt_ownership: None,
+            nand_read_only_guard: false,
+            arch: "aarch64",
+            aes_ni: false,
+            has_pon: true,
+            pon_modes: PON_MODES_10G_ASYM,
+            pon_supports_gpon: true,
+            has_fttr: false,
+            fttr_backend: "none",
+            has_wifi: false,
+            pon_netdev: "pon",
+            pon_ifname: "pon",
+            has_sfp_combo: false,
+            has_usb: true,
+            has_fxs: false,
+            panel_led_supported: false,
+            wifi_driver: "none",
+            wifi_offload: "none",
+            wifi_chipset: "none",
+            wifi_standard: "none",
+            wifi_wfo_supported: false,
+            wifi_mlo_supported: false,
+            wifi_woe_supported: false,
+            wifi_woe_ext_desc_32b: false,
+            wifi_mru_supported: false,
+            eth_2p5g_ports: 1,
+            eth_1g_ports: 3,
+            lan_ifnames: LAN_PORTS_QUAD,
+            ports: ports_from_hal(zte_hal::boards::BOARD_F7005MV3.ports),
+            discovered_nics: Vec::new(),
+        }
+    }
+
     /// Banana Pi BPI-R4 (`MediaTek MT7988A` Filogic 880 · Quad Cortex-A73 @ 1.8 GHz ·
     /// Dual 10G SFP+ · Wi-Fi 7 `mt7996e` + WED Hardware Offload · ARMv8-CE IPsec default).
     pub fn bpi_r4() -> Self {
@@ -2242,6 +2320,7 @@ impl BoardCapabilities {
             "g7615a" => 139,
             "g7715v5" => 115,
             "f7015tv3" => 21,
+            "f7005mv3" => 22,
             "bpi-r4" => 40,
             "bpi-r4-poe" => 41,
             "zenwifi-bt8" => 42,
@@ -4403,6 +4482,248 @@ mod tests {
         assert_eq!(caps_no_fttr.board_id, "g7715v5");
         assert!(!caps_no_fttr.has_fttr);
         assert_eq!(caps_no_fttr.fttr_uni56, SupportLevel::Unsupported);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f7005mv3_wired_only_capabilities_pon_optical_usb_and_ota_guards() {
+        use std::collections::BTreeMap;
+
+        let dir = std::env::temp_dir().join(format!("fa4_snap_f7005mv3_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("proc/device-tree/soc/ethernet@19000000/pon")).unwrap();
+        fs::create_dir_all(dir.join("proc/net")).unwrap();
+        fs::create_dir_all(dir.join("etc/config")).unwrap();
+        fs::create_dir_all(dir.join("sys/class/mtd/mtd3")).unwrap();
+        fs::create_dir_all(dir.join("sys/class/mtd/mtd4")).unwrap();
+        let tx_dir = dir.join("run/zwrt/tx");
+        fs::create_dir_all(&tx_dir).unwrap();
+
+        fs::write(
+            dir.join("proc/device-tree/compatible"),
+            b"zte,f7005mv3\0zte,zxhn-f7005mv3\0zte,zx279133\0",
+        )
+        .unwrap();
+        // F7005MV3 layout: 16 MiB kernel @ 0x00700000 + 233 MiB ubi @ 0x01700000
+        fs::write(
+            dir.join("proc/mtd"),
+            "dev:    size   erasesize  name\n\
+             mtd0: 00300000 00020000 \"u-boot\"\n\
+             mtd1: 00200000 00020000 \"others\"\n\
+             mtd2: 00200000 00020000 \"parameter tags\"\n\
+             mtd3: 01000000 00020000 \"kernel\"\n\
+             mtd4: 0e900000 00020000 \"ubi\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("sys/class/mtd/mtd3/offset"),
+            format!("{}\n", 0x0070_0000u64),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("sys/class/mtd/mtd4/offset"),
+            format!("{}\n", 0x0170_0000u64),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("proc/meminfo"),
+            "MemTotal:        482752 kB\nMemFree:         350000 kB\nMemAvailable:    420000 kB\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("proc/net/nf_conntrack"),
+            "ipv4 2 tcp 6 59 ESTABLISHED src=192.168.1.2 dst=1.1.1.1 sport=12345 dport=443 packets=10 bytes=1024 [HW_OFFLOAD]\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("etc/config/firewall"),
+            "config defaults\n\toption synflood_protect '1'\n\toption flow_offloading '1'\n\toption flow_offloading_hw '1'\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("etc/config/network"),
+            "config globals 'globals'\n\toption packet_steering '0'\nconfig interface 'lan'\n\toption device 'br-lan'\n\toption proto 'static'\n\toption ipaddr '192.168.1.1'\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("etc/config/dhcp"),
+            "config dnsmasq\n\toption cachesize '2000'\n\toption rebind_protection '1'\n",
+        )
+        .unwrap();
+
+        // 1. BoardCapabilities detection + JSON contract.
+        // Regression guard: has_pon MUST stay true. When the board fell into
+        // unknown_board() the API answered "PON optical interface is not present"
+        // and every DDM field was null -- the exact bug this board profile fixes.
+        let caps = BoardCapabilities::detect(Some(&dir));
+        assert_eq!(caps.board_id, "f7005mv3");
+        assert_eq!(caps.compatible, "zte,f7005mv3");
+        assert_eq!(caps.model, "ZTE ZXHN F7005MV3");
+        assert_eq!(caps.board_vid, Some(5));
+        assert_eq!(caps.compat_version, "1.0");
+        assert_eq!(caps.flash_topology, FlashTopology::SingleUbiNoRescue);
+        assert!(!caps.supports_automatic_slot_rollback);
+        assert!(!caps.has_wifi);
+        assert!(!caps.has_fttr);
+        assert!(caps.has_pon, "F7005MV3 must expose PON optical telemetry");
+        assert!(caps.pon_supports_gpon);
+        assert!(caps.has_usb, "F7005MV3 has 1x USB 3.0 + 1x USB 2.0");
+        assert_eq!(caps.ram_mib, 512);
+        assert_eq!(caps.ubi_mib, 233);
+        assert_eq!(caps.cpu_opp_max_mhz, 1200);
+        assert_eq!(caps.fttr_uni56, SupportLevel::Unsupported);
+        assert!(!caps.nand_read_only_guard);
+        assert_eq!(caps.ports.len(), 5);
+        assert_eq!(caps.ports[0].id, "pon");
+        assert_eq!(caps.ports[1].id, "lan1");
+        assert_eq!(caps.ports[1].max_mbps, 2500);
+        assert_eq!(caps.ports[2].id, "lan2");
+        assert_eq!(caps.ports[2].max_mbps, 1000);
+        assert_eq!(caps.ports[4].id, "lan4");
+        assert_eq!(caps.ports[4].max_mbps, 1000);
+
+        // 1b. HAL registry guard.
+        // BoardCapabilities::detect() falls back to its own match arm, so a broken
+        // ALL_BOARDS registration would NOT be caught by the snapshot assertions
+        // above -- yet every HAL consumer (ports.rs, cli.rs, OTA board resolution)
+        // resolves the profile through find_board(). Assert the HAL path directly.
+        let hal = zte_hal::find_board("zte,f7005mv3")
+            .expect("BOARD_F7005MV3 must be registered in zte_hal::ALL_BOARDS");
+        assert_eq!(hal.compatible, "zte,f7005mv3");
+        assert_eq!(hal.board_vid, 5);
+        assert_eq!(hal.ram_mb, 512);
+        assert_eq!(hal.flash.ubi_mb, 233);
+        assert_eq!(hal.flash.kernel_offset, 0x0070_0000);
+        assert_eq!(hal.flash.ubi_offset, 0x0170_0000);
+        assert_eq!(hal.flash.compat_version, "1.0");
+        // has_pon() is derived from upstream_bosa_chip being non-empty; an empty
+        // chip silently disables optical telemetry, which is exactly the bug fixed here.
+        assert!(hal.has_pon(), "HAL profile must report a PON optical bus");
+        assert!(!hal.optical.upstream_bosa_chip.is_empty());
+        assert!(hal.has_usb2 && hal.has_usb3, "F7005MV3 has USB 3.0 + USB 2.0");
+        // Aliases must resolve too (DTB may carry the zxhn- variant).
+        assert!(zte_hal::find_board("zte,zxhn-f7005mv3").is_some());
+
+        let mut jw = JsonWriter::with_capacity(1024);
+        caps.write_json(&mut jw);
+        let caps_json = jw.into_string();
+        assert!(caps_json.contains(r#""board_id":"f7005mv3""#), "{caps_json}");
+        assert!(caps_json.contains(r#""compatible":"zte,f7005mv3""#), "{caps_json}");
+        assert!(caps_json.contains(r#""model":"ZTE ZXHN F7005MV3""#), "{caps_json}");
+        assert!(caps_json.contains(r#""has_wifi":false"#), "{caps_json}");
+        assert!(caps_json.contains(r#""has_fttr":false"#), "{caps_json}");
+        assert!(caps_json.contains(r#""has_pon":true"#), "{caps_json}");
+        assert!(caps_json.contains(r#""has_usb":true"#), "{caps_json}");
+        assert!(caps_json.contains(r#""ram_mib":512"#), "{caps_json}");
+        assert!(caps_json.contains(r#""ubi_mib":233"#), "{caps_json}");
+        assert!(caps_json.contains(r#""max_mbps":2500"#), "{caps_json}");
+        // The board must never be reported as unverified.
+        assert!(
+            !caps_json.contains("unverified_on_f7005mv3"),
+            "board must not regress to unverified: {caps_json}"
+        );
+
+        // 2. TruthSnapshot collects cleanly on wired-only sysroot
+        let snap = TruthSnapshot::collect(Some(&dir), 1, 5000, 1024);
+        assert_eq!(snap.board.board_id, "f7005mv3");
+        assert!(!snap.board.has_wifi);
+        assert!(snap.board.has_pon);
+        let snap_json = snap.to_json(0, snap.sampled_at_ms);
+        assert!(snap_json.contains(r#""has_wifi":false"#), "{snap_json}");
+        assert!(snap_json.contains(r#""has_pon":true"#), "{snap_json}");
+
+        // 3. Wireless GET endpoints return 200 Healthy + empty lists (wired-only)
+        for (label, resp) in [
+            ("radios", crate::domains_net::handle_wireless_radios_get(Some(&dir), &caps)),
+            ("ssids", crate::domains_net::handle_wireless_ssids_get(Some(&dir), &caps)),
+            ("roaming", crate::domains_net::handle_wireless_roaming_get(Some(&dir), &caps)),
+            ("spectrum", crate::domains_net::handle_wireless_spectrum(Some(&dir), &caps)),
+            ("mesh", crate::domains_net::handle_wireless_mesh_get(Some(&dir), &caps)),
+            ("fttr", crate::backend::handle_fttr_status(Some(&dir), &caps)),
+        ] {
+            let body = String::from_utf8(resp.body).unwrap();
+            assert_eq!(resp.status, 200, "{label}: {body}");
+            assert!(!body.contains(r#""health":"Degraded""#), "{label}: {body}");
+            if matches!(label, "radios" | "ssids" | "roaming" | "spectrum") {
+                assert!(body.contains(r#""has_wifi":false"#), "{label}: {body}");
+                assert!(body.contains(r#""supported":false"#), "{label}: {body}");
+            }
+        }
+
+        // 4. Wireless POST mutations return 409 without creating wireless UCI
+        for domain in ["radios", "ssids", "roaming"] {
+            let req = crate::http::HttpRequest {
+                method: "POST".to_string(),
+                target: format!("/api/wireless/{domain}"),
+                path: format!("/api/wireless/{domain}"),
+                query: String::new(),
+                headers: BTreeMap::new(),
+                body: br#"{"action":"save","channel":"36"}"#.to_vec(),
+            };
+            let resp = crate::domains_net::handle_wireless_state_post_with_sysroot(
+                domain,
+                &req,
+                Some(&dir),
+                &tx_dir,
+                &caps,
+                "f7005-nowifi",
+            );
+            let body = String::from_utf8(resp.body).unwrap();
+            assert_eq!(resp.status, 409, "{domain}: {body}");
+            assert!(body.contains("BOARD_CAPABILITY_UNSUPPORTED"), "{domain}: {body}");
+        }
+        assert!(!dir.join("etc/config/wireless").exists());
+
+        // 5. Setup audit handles wired-only cleanly with zero Wi-Fi critical failures
+        let audit_resp = crate::setup_wizard::handle_setup_audit(Some(&dir), &caps);
+        assert_eq!(audit_resp.status, 200);
+        let audit_body = String::from_utf8(audit_resp.body).unwrap();
+        assert!(
+            !audit_body.contains("未读取到无线配置"),
+            "wired-only board must not raise missing-wireless critical error: {audit_body}"
+        );
+
+        // 6. OTA status accepts matching compat 1.0 and rejects cross-board
+        let ota_get = crate::http::HttpRequest {
+            method: "GET".to_string(),
+            target: "/api/ota/status".to_string(),
+            path: "/api/ota/status".to_string(),
+            query: String::new(),
+            headers: BTreeMap::new(),
+            body: Vec::new(),
+        };
+        let ota_resp = crate::backend::handle_ota_status_req(&ota_get, Some(&dir), &caps);
+        assert_eq!(ota_resp.status, 200);
+        let ota_body = String::from_utf8(ota_resp.body).unwrap();
+        assert!(ota_body.contains(r#""board_id":"f7005mv3""#), "{ota_body}");
+        assert!(ota_body.contains(r#""compatible":"zte,f7005mv3""#), "{ota_body}");
+        assert!(ota_body.contains(r#""compat_version":"1.0""#), "{ota_body}");
+        assert!(ota_body.contains("233 MiB"), "{ota_body}");
+
+        let ota_ok_req = crate::http::HttpRequest {
+            method: "POST".to_string(),
+            target: "/api/system/ota/apply".to_string(),
+            path: "/api/system/ota/apply".to_string(),
+            query: String::new(),
+            headers: BTreeMap::new(),
+            body: br#"{"board":"zte,f7005mv3","compat_version":"1.0","filename":"ferroos-zte_f7005mv3-sysupgrade.bin"}"#.to_vec(),
+        };
+        let ota_ok = crate::backend::handle_ota_apply_guard(&ota_ok_req, Some(&dir), &caps, "ota-ok");
+        assert_eq!(ota_ok.status, 202, "{}", String::from_utf8_lossy(&ota_ok.body));
+
+        // Cross-board guard: F7015TV3 has a DIFFERENT layout (0x00900000 / 0x01900000,
+        // 230 MiB UBI). Flashing it on F7005MV3 must be refused.
+        let ota_cross_req = crate::http::HttpRequest {
+            method: "POST".to_string(),
+            target: "/api/system/ota/apply".to_string(),
+            path: "/api/system/ota/apply".to_string(),
+            query: String::new(),
+            headers: BTreeMap::new(),
+            body: br#"{"board":"zte,f7015tv3","compat_version":"1.0","filename":"ferroos-zte_f7015tv3-sysupgrade.bin"}"#.to_vec(),
+        };
+        let ota_cross = crate::backend::handle_ota_apply_guard(&ota_cross_req, Some(&dir), &caps, "ota-x");
+        assert_eq!(ota_cross.status, 409, "{}", String::from_utf8_lossy(&ota_cross.body));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -23,7 +23,7 @@ export const ROUTE_TOPIC_MAP = {
   'wireless/fttr': ['fttr', 'mesh', 'clients'],
   'security/proxy': ['proxy', 'app_store'],
   'security/vpn': ['wireguard', 'vpn'],
-  'security/firewall': ['firewall', 'gate'],
+  'security/firewall': [],
   'security/nat': ['nat'],
   'security/access': ['access'],
   'services/dhcp': ['dhcp', 'lan'],
