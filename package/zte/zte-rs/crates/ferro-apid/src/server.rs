@@ -23,7 +23,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use zte_sqm_ctl::hw_slots::HwRateSlotManager;
 use zte_sys::json::JsonWriter;
 use zte_sys::libc_ffi::{
-    monotonic_ms, poll, pollfd, realtime_sec, umask, EINTR, POLLERR, POLLHUP, POLLIN,
+    monotonic_ms, poll, pollfd, realtime_sec, recvfrom, setsockopt, umask, EINTR, POLLERR,
+    POLLHUP, POLLIN, SO_KEEPALIVE, SOL_SOCKET,
 };
 use zwrt_flight::{sample_unattended_o1, BlackboxEngine, UnattendedPaths};
 
@@ -1315,6 +1316,68 @@ fn is_trusted_proxy_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// `recv(2)` flags for the non-blocking SSE peer probe (Linux/macOS values).
+const MSG_PEEK: std::os::raw::c_int = 0x2;
+const MSG_DONTWAIT: std::os::raw::c_int = 0x40;
+const EAGAIN: std::os::raw::c_int = if cfg!(target_os = "macos") { 35 } else { 11 };
+/// Linux TCP keepalive tunables (`TCP_KEEPIDLE`/`TCP_KEEPINTVL`/`TCP_KEEPCNT`).
+const TCP_KEEPIDLE: std::os::raw::c_int = 4;
+const TCP_KEEPINTVL: std::os::raw::c_int = 5;
+const TCP_KEEPCNT: std::os::raw::c_int = 6;
+const IPPROTO_TCP: std::os::raw::c_int = 6;
+const TCP_KEEPALIVE_IDLE_SECS: std::os::raw::c_int = 90;
+const TCP_KEEPALIVE_INTVL_SECS: std::os::raw::c_int = 15;
+const TCP_KEEPALIVE_PROBES: std::os::raw::c_int = 3;
+
+/// Non-blocking check whether a connected stream peer is gone.
+///
+/// SSE worker threads only ever wrote to the socket and never read from it, so
+/// a client that closed its page (FIN) or vanished (RST) was never noticed: the
+/// worker kept looping, its `SseSubscription` never dropped, and the small
+/// `DEFAULT_MAX_SSE_CLIENTS` capacity filled up with dead slots -> every new
+/// `/api/stream` request got 503 `SSE_CAPACITY_REACHED` until the daemon was
+/// restarted. A zero-timeout `poll(2)` + `MSG_PEEK` probe detects EOF
+/// (`POLLIN` + 0 bytes), `POLLERR` and `POLLHUP` instantly.
+fn probe_socket_peer_closed(fd: std::os::unix::io::RawFd) -> bool {
+    let mut pfd = pollfd {
+        fd,
+        events: POLLIN,
+        revents: 0,
+    };
+    let rc = unsafe { poll(&mut pfd, 1, 0) };
+    if rc <= 0 {
+        // 0 = peer alive and silent; negative = EINTR or transient, do not guess.
+        return false;
+    }
+    if (pfd.revents & (POLLERR | POLLHUP)) != 0 {
+        return true;
+    }
+    if (pfd.revents & POLLIN) == 0 {
+        return false;
+    }
+    // Readable on an SSE socket means either stray bytes (keep the connection)
+    // or EOF from a peer that closed (peek returns 0).
+    let mut b = 0u8;
+    let n = unsafe {
+        recvfrom(
+            fd,
+            (&mut b as *mut u8).cast::<std::os::raw::c_void>(),
+            1,
+            MSG_PEEK | MSG_DONTWAIT,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if n == 0 {
+        return true;
+    }
+    if n < 0 {
+        let err = io::Error::last_os_error();
+        return err.raw_os_error() != Some(EAGAIN);
+    }
+    false
+}
+
 enum ConnStream {
     Uds(UnixStream),
     Tcp(TcpStream),
@@ -1323,6 +1386,57 @@ enum ConnStream {
 impl ConnStream {
     fn is_direct_tcp(&self) -> bool {
         matches!(self, Self::Tcp(_))
+    }
+
+    /// True when the peer closed its side (FIN), errored out (RST) or hung up.
+    /// Long-lived SSE streams call this before every frame write so the worker
+    /// thread and its SSE client slot are released as soon as the browser page
+    /// goes away instead of occupying capacity until the daemon restarts.
+    fn peer_closed(&self) -> bool {
+        match self {
+            Self::Uds(s) => probe_socket_peer_closed(s.as_raw_fd()),
+            Self::Tcp(s) => probe_socket_peer_closed(s.as_raw_fd()),
+        }
+    }
+
+    /// Enable TCP keepalive with router-grade timings so silently dropped
+    /// clients (NAT expiry, power loss, no FIN/RST at all) still surface as a
+    /// write error within ~2 minutes instead of holding an SSE slot forever.
+    fn enable_tcp_keepalive(&self) {
+        let Self::Tcp(s) = self else {
+            return;
+        };
+        let fd = s.as_raw_fd();
+        let one: std::os::raw::c_int = 1;
+        let (idle, intvl, cnt) = (
+            TCP_KEEPALIVE_IDLE_SECS,
+            TCP_KEEPALIVE_INTVL_SECS,
+            TCP_KEEPALIVE_PROBES,
+        );
+        unsafe {
+            setsockopt(
+                fd,
+                SOL_SOCKET,
+                SO_KEEPALIVE,
+                (&one as *const std::os::raw::c_int).cast::<std::os::raw::c_void>(),
+                std::mem::size_of::<std::os::raw::c_int>() as u32,
+            );
+            if cfg!(target_os = "linux") {
+                for (opt, val) in [
+                    (TCP_KEEPIDLE, idle),
+                    (TCP_KEEPINTVL, intvl),
+                    (TCP_KEEPCNT, cnt),
+                ] {
+                    setsockopt(
+                        fd,
+                        IPPROTO_TCP,
+                        opt,
+                        (&val as *const std::os::raw::c_int).cast::<std::os::raw::c_void>(),
+                        std::mem::size_of::<std::os::raw::c_int>() as u32,
+                    );
+                }
+            }
+        }
     }
 
     fn is_trusted_proxy_peer(&self) -> bool {
@@ -2310,6 +2424,9 @@ fn handle_sse_stream(
 
     // Short write timeout ensures stalled slow sockets never hang this thread
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    // Keepalive surfaces silently dropped clients (NAT expiry, power loss) as
+    // write errors instead of holding an SSE slot forever.
+    stream.enable_tcp_keepalive();
     let prelude = format!(
         "HTTP/1.1 200 OK\r\n\
          Content-Type: text/event-stream; charset=utf-8\r\n\
@@ -2370,12 +2487,20 @@ fn handle_sse_stream(
         }
         match sub.recv_timeout(heartbeat) {
             SseRecv::Event(ev) => {
+                // Detect browser-side disconnects (FIN/RST) that plain writes may
+                // never observe; otherwise dead clients keep their slot forever.
+                if stream.peer_closed() {
+                    break;
+                }
                 let frame = format_sse_frame(&ev);
                 if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
                     break;
                 }
             }
             SseRecv::Heartbeat => {
+                if stream.peer_closed() {
+                    break;
+                }
                 if stream.write_all(SSE_HEARTBEAT_WIRE.as_bytes()).is_err()
                     || stream.flush().is_err()
                 {
@@ -3575,6 +3700,173 @@ mod tests {
             hash_json_ignoring_volatile_ts(b),
             hash_json_ignoring_volatile_ts(c)
         );
+    }
+
+    #[test]
+    fn sse_peer_probe_detects_closed_and_alive_peers() {
+        use std::os::unix::io::AsRawFd as _;
+        let (server_side, mut client_side) = UnixStream::pair().unwrap();
+        // Alive and silent -> not closed.
+        assert!(!probe_socket_peer_closed(server_side.as_raw_fd()));
+        // Peer sent data -> readable but NOT EOF, keep the connection.
+        client_side.write_all(b"x").unwrap();
+        assert!(!probe_socket_peer_closed(server_side.as_raw_fd()));
+        // Peer closed -> EOF (readable + peek 0) must be detected.
+        drop(client_side);
+        let mut closed = false;
+        for _ in 0..50 {
+            if probe_socket_peer_closed(server_side.as_raw_fd()) {
+                closed = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(closed, "closed peer must be detected by the poll probe");
+    }
+
+    #[test]
+    fn sse_dead_client_slots_are_released_without_restart() {
+        let dir = PathBuf::from(format!("/tmp/fa4_sse_leak_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("tmp")).unwrap();
+        let sock = dir.join("apid.sock");
+        let cfg = ApidConfig {
+            socket_path: sock.clone(),
+            sysroot: None,
+            listen_http: Some("127.0.0.1:0".to_string()),
+            auth: AuthConfig::for_test_only("root", "SseLeakPass!"),
+            blackbox_interval_ms: 200,
+            sse_heartbeat_ms: 500,
+            ..ApidConfig::default()
+        };
+        let handle = ApidServer::start(cfg).expect("start server");
+        let tcp_addr = handle.tcp_local_addr().expect("tcp listener bound");
+
+        let login_body = "{\"username\":\"root\",\"password\":\"SseLeakPass!\"}";
+        let login_req = format!(
+            "POST /api/auth/login HTTP/1.1\r\nHost: 192.168.10.1\r\nOrigin: https://192.168.10.1\r\nX-Forwarded-Proto: https\r\nContent-Length: {}\r\n\r\n{}",
+            login_body.len(),
+            login_body
+        );
+        let mut ls = UnixStream::connect(&sock).unwrap();
+        ls.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        ls.write_all(login_req.as_bytes()).unwrap();
+        let mut lresp = String::new();
+        std::io::Read::read_to_string(&mut ls, &mut lresp).unwrap();
+        assert!(lresp.starts_with("HTTP/1.1 200 OK"), "{lresp}");
+        let cookie = lresp
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("set-cookie:"))
+            .unwrap()
+            .split_once(':')
+            .unwrap()
+            .1
+            .trim()
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .to_string();
+
+        // Fill every SSE slot with live streams.
+        let mut streams = Vec::new();
+        for i in 0..DEFAULT_MAX_SSE_CLIENTS {
+            let mut st = TcpStream::connect(tcp_addr).unwrap();
+            st.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            st.write_all(
+                format!(
+                    "GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nCookie: {cookie}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            let mut hdr = String::new();
+            let mut line = String::new();
+            let mut reader = BufReader::new(st.try_clone().unwrap());
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if line == "\r\n" {
+                    break;
+                }
+                hdr.push_str(&line);
+            }
+            assert!(
+                hdr.contains("200 OK") && hdr.contains("text/event-stream"),
+                "stream #{i} must be accepted: {hdr}"
+            );
+            streams.push(st);
+        }
+
+        // One more client while all slots are alive -> 503 SSE_CAPACITY_REACHED.
+        let mut extra = TcpStream::connect(tcp_addr).unwrap();
+        extra.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        extra
+            .write_all(
+                format!(
+                    "GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nCookie: {cookie}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut eresp = String::new();
+        std::io::Read::read_to_string(&mut extra, &mut eresp).unwrap();
+        assert!(
+            eresp.contains("503") && eresp.contains("SSE_CAPACITY_REACHED"),
+            "expected capacity 503, got: {eresp}"
+        );
+        assert_eq!(handle.active_sse_clients(), DEFAULT_MAX_SSE_CLIENTS);
+
+        // Simulate every browser page closing/refreshing: drop all connections
+        // WITHOUT any logout. Slots MUST be released automatically.
+        drop(streams);
+        let mut released = false;
+        for _ in 0..60 {
+            if handle.active_sse_clients() == 0 {
+                released = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(
+            released,
+            "dead SSE clients must release their slots (got {})",
+            handle.active_sse_clients()
+        );
+
+        // A fresh client must be able to subscribe again (no permanent 503).
+        let mut fresh = TcpStream::connect(tcp_addr).unwrap();
+        fresh.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        fresh
+            .write_all(
+                format!(
+                    "GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nCookie: {cookie}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut fh = String::new();
+        let mut line = String::new();
+        let mut reader = BufReader::new(fresh.try_clone().unwrap());
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            if line == "\r\n" {
+                break;
+            }
+            fh.push_str(&line);
+        }
+        assert!(
+            fh.contains("200 OK") && fh.contains("text/event-stream"),
+            "fresh client must subscribe after slots were released: {fh}"
+        );
+
+        handle.stop();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
