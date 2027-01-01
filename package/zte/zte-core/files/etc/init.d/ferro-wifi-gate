@@ -16,8 +16,16 @@ is_ram_rescue() {
 	return 1
 }
 
+has_wifi_hw() {
+	[ -d /sys/class/ieee80211 ] && return 0
+	[ -f /etc/config/wireless ] && grep -qE '^[[:space:]]*config[[:space:]]+wifi-device' /etc/config/wireless 2>/dev/null && return 0
+	return 1
+}
+
 start_service() {
 	is_ram_rescue && return 0
+	# Pure wired boards (F7005MV3): no radio and no wireless config.
+	has_wifi_hw || return 0
 	[ -f "$FERRO_WIFI_BOOT_READY" ] && return 0
 	[ -x "$FERRO_OPS_BIN" ] || return 0
 	procd_open_instance

@@ -25,6 +25,8 @@ const G100_BOARDS: &[&str] = &[
     "zte,zxen-g100s-17n3",
     "zte,g100p-17n3-256m",
     "zte,g100p-17n6",
+    "zte,f7005mv3",
+    "zte,zxhn-f7005mv3",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +61,11 @@ pub trait BlockOps {
     fn block_info(&self, dev: Option<&str>) -> io::Result<String>;
     fn is_mounted(&self, root: &Path, mountpoint: &str) -> bool;
     fn mount_device(&self, dev: &str, mountpoint: &str) -> io::Result<()>;
+    /// Optional type-aware variant; defaults to plain `mount_device`.
+    fn mount_device_typed(&self, dev: &str, fs_type: &str, mountpoint: &str) -> io::Result<()> {
+        let _ = fs_type;
+        self.mount_device(dev, mountpoint)
+    }
     fn ksmbd_enabled(&self, root: &Path) -> bool;
     fn reload_ksmbd(&self, root: &Path) -> io::Result<()>;
     fn sleep(&self, dur: Duration);
@@ -86,18 +93,37 @@ impl BlockOps for RealBlockOps {
     }
 
     fn mount_device(&self, dev: &str, mountpoint: &str) -> io::Result<()> {
-        let status = Command::new("busybox")
-            .args(["mount", dev, mountpoint])
+        self.mount_device_typed(dev, "", mountpoint)
+    }
+
+    /// Type-aware mount: auto-mounted FAT/exFAT/NTFS sticks must use UTF-8
+    /// iocharset or non-ASCII share names break ksmbd publish/reload.
+    fn mount_device_typed(&self, dev: &str, fs_type: &str, mountpoint: &str) -> io::Result<()> {
+        let mut cmd = Command::new("busybox");
+        cmd.arg("mount");
+        if !fs_type.is_empty() {
+            cmd.args(["-t", fs_type]);
+        }
+        if matches!(fs_type, "vfat" | "exfat" | "msdos" | "ntfs") {
+            cmd.args(["-o", "iocharset=utf8"]);
+        }
+        cmd.arg(dev).arg(mountpoint);
+        let out = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        if status.success() {
+            .stderr(Stdio::piped())
+            .output()?;
+        if out.status.success() {
             Ok(())
         } else {
+            let stderr = String::from_utf8_lossy(&out.stderr);
             Err(io::Error::new(
                 io::ErrorKind::Other,
-                format!("busybox mount {dev} {mountpoint} exited with {status}"),
+                format!(
+                    "busybox mount -t {fs_type} {dev} {mountpoint} failed ({}): {}",
+                    out.status,
+                    stderr.trim()
+                ),
             ))
         }
     }
@@ -752,8 +778,23 @@ config global
                     continue;
                 }
                 let mp_fs = resolve_root(root, &candidate);
-                if fs::create_dir_all(&mp_fs).is_ok() {
-                    let _ = ops.mount_device(&part.device, &candidate);
+                match fs::create_dir_all(&mp_fs) {
+                    Ok(()) => {
+                        if let Err(e) =
+                            ops.mount_device_typed(&part.device, &part.fs_type, &candidate)
+                        {
+                            eprintln!(
+                                "blockmount: failed mounting {} ({} -> {}) : {e}",
+                                part.device, part.fs_type, candidate
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "blockmount: failed creating mountpoint {candidate} for {}: {e}",
+                            part.device
+                        );
+                    }
                 }
             }
             let pending_path = resolve_root(root, KSMBD_RELOAD_PENDING_PATH);

@@ -167,7 +167,9 @@ pub fn step_s04_system_base_defaults(env: &Env, is_upgrade: bool) -> Result<(), 
     {
         let _ = run_quiet("/usr/libexec/blockmount.sh", &["detect"]);
     }
-    if !is_upgrade && env.exists("/etc/config/fstab") {
+    // Reconcile port_mount on upgrades too: fstab survives sysupgrade, so the
+    // flag must stay correct on both fresh installs and retained configs.
+    if env.exists("/etc/config/fstab") {
         if let Ok(mut fstab) = env.load_uci("fstab") {
             if fstab.resolve_section("@global[0]").is_some()
                 && fstab
@@ -363,7 +365,7 @@ pub fn step_s04_system_base_defaults(env: &Env, is_upgrade: bool) -> Result<(), 
         let np_path = env.path("/etc/config/luci_netports");
         let empty_or_missing = fs::metadata(&np_path).map(|m| m.len() == 0).unwrap_or(true);
         if empty_or_missing {
-            let tpl = if env.is_g7715v5() {
+            let tpl = if env.is_g7715v5() || env.is_f7005mv3_board() {
                 LUCI_NETPORTS_4PORT_TEMPLATE
             } else {
                 LUCI_NETPORTS_TEMPLATE

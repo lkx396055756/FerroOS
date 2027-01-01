@@ -715,22 +715,22 @@ zte_shared_ubi_prepare_overlay() {
 	local ubidev="$1"
 	local ubivol mnt=/tmp/zte_overlay
 
-	[ -n "$ubidev" ] || return 0
+	[ -n "$ubidev" ] || return 1
 	ubivol="$(zte_find_ubi_vol "$ubidev" rootfs_data)"
 	if [ -z "$ubivol" ]; then
 		ubimkvol "/dev/$ubidev" -N rootfs_data -m >/dev/null 2>&1 || true
 		ubivol="$(zte_find_ubi_vol "$ubidev" rootfs_data)"
 	fi
 	[ -n "$ubivol" ] || {
-		v "failed to create rootfs_data on $ubidev; overlay will be initialized on boot"
-		return 0
+		v "failed to create rootfs_data on $ubidev"
+		return 1
 	}
 
 	mkdir -p "$mnt"
 	if ! mount -t ubifs "/dev/$ubivol" "$mnt" 2>/dev/null; then
-		v "cannot mount $ubivol for backup restore; overlay will be initialized on boot"
+		v "cannot mount $ubivol for backup restore"
 		rmdir "$mnt" 2>/dev/null || true
-		return 0
+		return 1
 	fi
 
 	rm -rf "$mnt"/* "$mnt"/.[!.]* "$mnt"/..?* 2>/dev/null || true
@@ -818,6 +818,28 @@ zte_dual_ubi_check_image() {
 		if [ -n "$rpart_sz" ] && [ "$((rsz))" -gt "$((rpart_sz))" ]; then
 			v "rootfs image ($rsz bytes) exceeds rootfs partition ($rpart_sz bytes)"
 			return 1
+		fi
+	fi
+
+	# UBI image written into a raw UBI partition must still leave room for
+	# PEB overhead + 2 header PEBs per LEB + bad-block reserve + 1 volume
+	# table PEB, otherwise the volume cannot even be attached.
+	if [ "$rmagic" = "55424923" ] && [ -r "/sys/class/mtd/mtd${rmtd}/size" ] && \
+	   [ -r "/sys/class/mtd/mtd${rmtd}/erasesize" ]; then
+		local upart_sz peb_sz ws total_peb leb_sz bad_rsvd max_bytes
+		upart_sz="$(cat "/sys/class/mtd/mtd${rmtd}/size" 2>/dev/null)"
+		peb_sz="$(cat "/sys/class/mtd/mtd${rmtd}/erasesize" 2>/dev/null)"
+		ws="$(cat "/sys/class/mtd/mtd${rmtd}/writesize" 2>/dev/null || echo 2048)"
+		if [ -n "$upart_sz" ] && [ -n "$peb_sz" ] && [ "$((peb_sz))" -gt 0 ]; then
+			total_peb=$(( upart_sz / peb_sz ))
+			leb_sz=$(( peb_sz - 2 * ws ))
+			bad_rsvd=$(( (total_peb / 1024) * 20 ))
+			[ "$bad_rsvd" -ge 40 ] || bad_rsvd=40
+			max_bytes=$(( (total_peb - 4 - bad_rsvd - 1) * leb_sz ))
+			if [ "$max_bytes" -le 0 ] || [ "$((rsz))" -gt "$max_bytes" ]; then
+				v "UBI rootfs image ($rsz bytes) exceeds usable UBI capacity ($max_bytes bytes)"
+				return 1
+			fi
 		fi
 	fi
 
@@ -1007,7 +1029,10 @@ zte_dual_ubi_do_upgrade() {
 
 	sync
 	if [ "$shared_ubi" -eq 1 ]; then
-		zte_shared_ubi_prepare_overlay "$ubidev"
+		if ! zte_shared_ubi_prepare_overlay "$ubidev"; then
+			v "failed to prepare rootfs_data/configuration backup on $ubidev"
+			return 1
+		fi
 	else
 		zte_ubi_reset_overlay
 	fi
@@ -1101,6 +1126,20 @@ zte_mtd_is_writeable() {
 	[ -n "$flags" ] && [ $(( flags & 0x400 )) -ne 0 ]
 }
 
+# Cross-board guard for F7005MV3: the sysupgrade tar must carry the exact
+# board directory AND a CONTROL with BOARD=zte_f7005mv3. Note: stage2 ramfs
+# has no standalone `tr` applet, so never pipe CONTROL through tr here.
+zte_f7005_check_board_control() {
+	local img="$1" cmd board_dir control
+	cmd="$(identify_if_gzip "$img")cat"
+	board_dir="$($cmd < "$img" | tar tf - 2>/dev/null | grep -m 1 '^sysupgrade-.*/$')"
+	board_dir="${board_dir%/}"
+	[ "$board_dir" = "sysupgrade-zte_f7005mv3" ] || return 1
+	control="$($cmd < "$img" | tar xOf - "sysupgrade-zte_f7005mv3/CONTROL" 2>/dev/null)"
+	printf '%s\n' "$control" | grep -q '^BOARD=zte_f7005mv3$' || return 1
+	return 0
+}
+
 platform_check_image() {
 	local k1 k ubi rfs rdata
 	case "$(zte_board_name)" in
@@ -1139,6 +1178,14 @@ platform_check_image() {
 					v "flash upgrade disabled: target MTD partition is read-only"
 					return 1
 				fi
+				case "$(zte_board_name)" in
+					zte,f7005mv3|zte,zxhn-f7005mv3)
+						if ! zte_f7005_check_board_control "$1"; then
+							v "image board directory/CONTROL does not match zte,f7005mv3; refusing cross-board flash"
+							return 74
+						fi
+						;;
+				esac
 				if zte_tar_root_is_ubi "$1"; then
 					zte_dual_ubi_check_image "$1"
 				else
@@ -1248,6 +1295,14 @@ platform_do_upgrade() {
 					v "flash upgrade disabled: target MTD partition is read-only"
 					return 1
 				fi
+				case "$(zte_board_name)" in
+					zte,f7005mv3|zte,zxhn-f7005mv3)
+						if ! zte_f7005_check_board_control "$1"; then
+							v "image board directory/CONTROL does not match zte,f7005mv3; refusing cross-board flash"
+							return 1
+						fi
+						;;
+				esac
 				if zte_tar_root_is_ubi "$1"; then
 					zte_dual_ubi_do_upgrade "$1" || {
 						v "ZTE Syzygy single-UBI firmware flash failed"

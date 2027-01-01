@@ -14,7 +14,7 @@
 detect_g100_compat_version() {
 	local board="$1"
 	local mtd_file="${2:-/proc/mtd}"
-	local has_ubi_1c00=0 has_rescue_0100=0 has_any_ubi=0
+	local has_ubi_1c00=0 has_ubi_0e90=0 has_rescue_0100=0 has_any_ubi=0
 	local dev size erase name
 
 	if [ -r "$mtd_file" ]; then
@@ -28,6 +28,7 @@ detect_g100_compat_version() {
 				has_any_ubi=1
 				case "$size" in
 				1[cC]000000) has_ubi_1c00=1 ;;
+				0[eE]900000) has_ubi_0e90=1 ;;
 				esac
 				;;
 			'"rescue"')
@@ -51,6 +52,11 @@ detect_g100_compat_version() {
 		if [ "$has_ubi_1c00" = 1 ] && [ "$has_rescue_0100" = 1 ]; then
 			printf '3.0'
 		else
+			printf '1.0'
+		fi
+		;;
+	zte,f7005mv3|zte,zxhn-f7005mv3)
+		if [ "$has_ubi_0e90" = 1 ]; then
 			printf '1.0'
 		fi
 		;;

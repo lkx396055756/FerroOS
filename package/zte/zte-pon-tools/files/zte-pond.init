@@ -9,10 +9,13 @@ PROG=/usr/sbin/zte-pond
 
 start_service() {
 	if [ "${ZTE_PON_ALREADY_APPLIED:-0}" != "1" ] && [ -x /usr/sbin/zte-pon-mgr ]; then
-		local rc=0
-		/usr/sbin/zte-pon-mgr prepare-start >/dev/null 2>&1 || rc=$?
+		local rc=0 out=""
+		out="$(/usr/sbin/zte-pon-mgr prepare-start 2>&1)" || rc=$?
 		[ "$rc" -eq 2 ] && return 0
-		[ "$rc" -eq 0 ] || return "$rc"
+		if [ "$rc" -ne 0 ]; then
+			logger -t zte-pond -p daemon.err "prepare-start failed rc=$rc: $out"
+			return "$rc"
+		fi
 	fi
 
 	mkdir -p /var/run
@@ -27,6 +30,9 @@ start_service() {
 reload_service() {
 	if [ -x /usr/sbin/zte-pon-mgr ]; then
 		/usr/sbin/zte-pon-mgr apply >/dev/null 2>&1
+		if ! pidof zte-pond >/dev/null 2>&1; then
+			start
+		fi
 	else
 		restart
 	fi
@@ -34,7 +40,7 @@ reload_service() {
 
 service_triggers() {
 	if [ -x /usr/sbin/zte-pon-mgr ]; then
-		procd_add_config_trigger "config.change" "pon" /usr/sbin/zte-pon-mgr apply
+		procd_add_config_trigger "config.change" "pon" /etc/init.d/zte-pond reload
 	else
 		procd_add_reload_trigger "pon"
 	fi

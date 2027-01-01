@@ -11,7 +11,6 @@ case "${INTERFACE:-}" in
 	lan[0-9]*|wan|wan[0-9]*|eth[0-9]*|pon|pon[0-9]*|fttr[0-9]*|sfp*) ;;
 	*) exit 0 ;;
 esac
-[ -s /var/run/led.state ] || exit 0
 [ -x /etc/init.d/led ] || exit 0
 
 . /lib/functions.sh

@@ -51,3 +51,11 @@
 /etc/adguardhome/AdGuardHome.yaml
 /etc/mosdns/config.yaml
 /etc/alist/config.json
+/etc/config/fstab
+/etc/config/ferro
+/etc/config/ferro_iface_limits
+/etc/config/ferro_sec_guard
+/etc/config/ferro_uplink
+/etc/config/ferro_power_save
+/etc/config/ferro_pon_guard
+/etc/config/ferro_behavior_filter

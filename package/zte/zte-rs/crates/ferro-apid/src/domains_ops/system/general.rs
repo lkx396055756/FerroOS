@@ -1348,7 +1348,7 @@ pub fn handle_system_logs(
             let cmd_res = if is_dmesg {
                 crate::live_hw::run_cmd_capture_timeout("dmesg", &[], 3000)
             } else {
-                crate::live_hw::run_cmd_capture_timeout("logread", &["-l", "200"], 3000)
+                crate::live_hw::run_cmd_capture_timeout("logread", &["-l", "1000"], 3000)
             };
             if let Ok((0, out, _)) = cmd_res {
                 if !out.trim().is_empty() {
@@ -1374,8 +1374,9 @@ pub fn handle_system_logs(
             }
         }
     }
+    const LOG_TAIL_MAX: usize = 1000;
     let lines: Vec<&str> = raw.lines().collect();
-    let tail_start = lines.len().saturating_sub(200);
+    let tail_start = lines.len().saturating_sub(LOG_TAIL_MAX);
     let receipt = build_read_receipt(
         board,
         found,
@@ -1385,6 +1386,8 @@ pub fn handle_system_logs(
     let mut w = JsonWriter::with_capacity(2048);
     w.begin_obj();
     write_board_header(&mut w, board);
+    w.kv_bool("truncated", tail_start > 0);
+    w.kv_u64("total_lines", lines.len() as u64);
     w.key_arr("lines");
     for l in &lines[tail_start..] {
         w.val_str(&redact_log_line(l));

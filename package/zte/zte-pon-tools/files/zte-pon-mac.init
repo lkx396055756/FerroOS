@@ -13,7 +13,7 @@ start() {
 	if out="$(/usr/sbin/zte-ponctl apply-mac --sync-board 2>&1)"; then
 		[ -n "$out" ] && logger -t zte-pon-mac "Applied port addresses"
 	else
-		logger -t zte-pon-mac -p daemon.warn "Unable to apply port addresses"
+		logger -t zte-pon-mac -p daemon.warn "Unable to apply port addresses: $out"
 	fi
 	return 0
 }

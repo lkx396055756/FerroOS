@@ -281,6 +281,9 @@ pub fn normalize_board(raw: &str) -> String {
         | "zte,zx279133-g7715v5"
         | "zte_zx279133-g7715v5" => "zte,g7715v5".to_string(),
         "zte_f7715tv3" => "zte,f7715tv3".to_string(),
+        "zte,zxhn-f7005mv3" | "zte_zxhn-f7005mv3" | "zte_f7005mv3" => {
+            "zte,f7005mv3".to_string()
+        }
         // Preserve Syzygy brick-prevention guard: never normalize zte,g7615-cmcc or zte,hx5-fm1pro.
         "zte,g7615" | "zte_g7615" | "zte,g7615-cu" | "zte_g7615-cu" | "zte,g7615-ct"
         | "zte_g7615-ct" => "zte,g7615".to_string(),
@@ -460,6 +463,25 @@ pub fn detect_hw_compat_version(sysroot: &Path) -> Option<String> {
         }
         "zte,f7715tv3" => {
             if rescue.is_none() && u.size == 0x0d50_0000 {
+                Some("1.0".to_string())
+            } else {
+                None
+            }
+        }
+        "zte,f7005mv3" => {
+            let offsets_ok = match (
+                read_mtd_offset(sysroot, &k.dev),
+                read_mtd_offset(sysroot, &u.dev),
+            ) {
+                (Some(ko), Some(uo)) => ko == 0x0070_0000 && uo == 0x0170_0000,
+                _ => true,
+            };
+            if rescue.is_none()
+                && valid_g100_peb
+                && u.size == 0x0e90_0000
+                && u.size % u.erasesize == 0
+                && offsets_ok
+            {
                 Some("1.0".to_string())
             } else {
                 None
