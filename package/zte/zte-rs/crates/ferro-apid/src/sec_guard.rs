@@ -439,6 +439,7 @@ impl<'a> KallsymsIndex<'a> {
         }
     }
 
+    #[cfg(test)]
     fn is_empty(&self) -> bool {
         self.symbols.is_empty()
     }
