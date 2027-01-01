@@ -101,6 +101,11 @@ const MAX_CONCURRENT_CONNS: usize = 32;
 const WORKER_STACK_BYTES: usize = 128 * 1024;
 const SHORT_TASK_STACK_BYTES: usize = 64 * 1024;
 const OVERVIEW_SSE_INTERVAL_MS: u64 = 3_000;
+/// Dedicated tick for the `overview` SSE topic (System Resources / Overview).
+/// `live_res` inside the payload is re-sampled cheaply from procfs/sysfs on
+/// every tick, so CPU% / available memory refresh at 1 Hz without waiting for
+/// the heavier `home` (4 s) or truth-snapshot (5 s) caches.
+const OVERVIEW_TOPIC_INTERVAL_MS: u64 = 1_000;
 const CLIENTS_SSE_INTERVAL_MS: u64 = 4_000;
 const UNATTENDED_BLACKBOX_IDLE_MULTIPLIER: u64 = 5;
 const UNATTENDED_BLACKBOX_IDLE_MIN_ACTIVE_MS: u64 = 1_000;
@@ -123,6 +128,10 @@ fn build_overview_payload_json(
             if let Some(home_json) = crate::live_hw::fetch_pon_home_json(sysroot) {
                 extras.push_str(",\"home\":");
                 extras.push_str(&home_json);
+            }
+            if let Some(live_res_json) = crate::live_hw::build_live_res_json() {
+                extras.push_str(",\"live_res\":");
+                extras.push_str(&live_res_json);
             }
             if !snap.board.is_realtek_taurus() {
                 if let Some(npu_json) = crate::live_hw::fetch_npu_status_json(sysroot) {
@@ -1031,7 +1040,7 @@ struct SseTopicSpec {
 }
 
 const SSE_TOPIC_SPECS: &[SseTopicSpec] = &[
-    SseTopicSpec { bit: TOPIC_OVERVIEW, event: "overview.delta", interval_ms: OVERVIEW_SSE_INTERVAL_MS },
+    SseTopicSpec { bit: TOPIC_OVERVIEW, event: "overview.delta", interval_ms: OVERVIEW_TOPIC_INTERVAL_MS },
     SseTopicSpec { bit: TOPIC_CLIENTS, event: "clients.delta", interval_ms: CLIENTS_SSE_INTERVAL_MS },
     SseTopicSpec { bit: TOPIC_CONNECTIONS, event: "connections.delta", interval_ms: 3_000 },
     SseTopicSpec { bit: TOPIC_PON, event: "pon.delta", interval_ms: 4_000 },

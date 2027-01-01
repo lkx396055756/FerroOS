@@ -149,7 +149,13 @@ export function computeEffectiveCpuPct(rawPct, curKhz, maxKhz) {
 }
 
 export function extractSys(ov) {
-  const home = ov?.home || {}, npu = ov?.npu_live || {}, cpu = home.cpu || {}, mem = home.memory || {}, th = home.thermal || {}, off = npu.offload || {};
+  const home = ov?.home || {}, npu = ov?.npu_live || {}, off = npu.offload || {};
+  // `live_res` is re-sampled every SSE tick (1 Hz) and overrides the 4 s cached
+  // `home.cpu/memory/thermal` so CPU% , available memory and temperatures stay live.
+  const live = ov?.live_res || {};
+  const cpu = { ...(home.cpu || {}), ...(live.cpu || {}) };
+  const mem = { ...(home.memory || {}), ...(live.memory || {}) };
+  const th = { ...(home.thermal || {}), ...(live.thermal || {}) };
   const homeNpu = home.npu || {};
   const eng = home.engines || ov?.engines || {};
   const engNpu = eng.npu || {}, engWoe = eng.woe || null, engSec = eng.sec || null;

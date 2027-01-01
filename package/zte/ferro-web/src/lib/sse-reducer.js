@@ -67,6 +67,7 @@ const OVERVIEW_DIRECT_KEYS = [
   'evidence_state',
   'receipt',
   'home',
+  'live_res',
   'npu_live',
   'wifi7_live',
   'lowlat_live',
@@ -141,6 +142,16 @@ export function applySseEventToStore(eventName, payload, store) {
       }
       if (payload.mem_available_kib !== undefined) {
         nextOv.memory = { ...(nextOv.memory || prevOv.memory || {}), available_kb: payload.mem_available_kib };
+      }
+      // `live_res` carries the 1 Hz lightweight CPU/memory/thermal sample; keep
+      // the top-level `memory` mirror fresh for views reading available_kb there.
+      if (payload.live_res && typeof payload.live_res === 'object' && payload.live_res.memory) {
+        const lm = payload.live_res.memory;
+        nextOv.memory = {
+          ...(nextOv.memory || prevOv.memory || {}),
+          ...lm,
+          ...(lm.avail_kb != null ? { available_kb: lm.avail_kb } : {}),
+        };
       }
       if (payload.zcam_used !== undefined) {
         nextOv.npu = { ...(nextOv.npu || prevOv.npu || {}), zcam_used: payload.zcam_used };

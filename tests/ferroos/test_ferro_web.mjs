@@ -17,6 +17,8 @@ import { BESPOKE_SVG_KEYS, renderBespokeSvg } from '../../package/zte/ferro-web/
 import { fmtHwOffloadRatio, renderReceiptBadge } from '../../package/zte/ferro-web/src/lib/ui-kit.js';
 import { createRing, memoryShares, offloadPercent } from '../../package/zte/ferro-web/src/lib/ring.js';
 import { createStore } from '../../package/zte/ferro-web/src/lib/store.js';
+import { applySseEventToStore } from '../../package/zte/ferro-web/src/lib/sse-reducer.js';
+import { extractSys } from '../../package/zte/ferro-web/src/views/overview/sys-selectors.js';
 import {
   createApiClient,
   ApiError,
@@ -395,6 +397,37 @@ test('rings separate missing data, zero, and actual hardware hits, and never inv
     assert.equal(memoryShares(389, 245, 512, 200).layout, false);
     assert.equal(memoryShares(389, 245, 512, null).layout, false);
   } finally { dom.restore(); }
+});
+
+test('live_res overrides cached home cpu/memory/thermal so resources stay real-time', () => {
+  const store = createStore({
+    overview: {
+      home: {
+        cpu: { total_pct: 12, cpu0_pct: 12, cpu1_pct: 12, per_core_pct: [12, 12], per_core_khz: [1000000, 1000000] },
+        memory: { total_kb: 398332, avail_kb: 245000, physical_kb: 524288, hw_reserved_kb: 92736 },
+        thermal: { soc_c: 50, wifi5_c: 45, wifi24_c: 44, optical_c: 40 },
+      },
+    },
+  });
+  applySseEventToStore('overview.delta', {
+    live_res: {
+      cpu: {
+        core_count: 2, total_pct: 64, cpu0_pct: 64, cpu1_pct: 64, per_core_pct: [64, 64],
+        per_core_khz: [1000000, 1000000], cpu0_khz: 1000000, cpu1_khz: 1000000,
+        min_khz: 500000, max_khz: 2000000, governor: 'schedutil', sirq_pct: 3, irq_pct: 1,
+      },
+      memory: { total_kb: 398332, avail_kb: 180000, physical_kb: 524288, hw_reserved_kb: 92736 },
+      thermal: { soc_c: 61.5, wifi5_c: 46, wifi24_c: 45, optical_c: 41 },
+    },
+  }, store);
+  const ov = store.getState().overview;
+  const m = extractSys(ov);
+  assert.equal(m.cRaw, 64);
+  assert.equal(m.cTot, 32, 'frequency-scaled effective CPU%');
+  assert.equal(m.mAv, 180000);
+  assert.equal(m.therms[0], 61.5);
+  assert.equal(ov.memory.available_kb, 180000, 'top-level memory mirror stays fresh too');
+  assert.equal(ov.live_res.cpu.total_pct, 64);
 });
 
 test('overview and resources move full RAM accounting to details without losing visible, reserved or installed values', async () => {

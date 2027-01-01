@@ -1,4 +1,4 @@
-import{h,clearEl,renderAlert as alrt,renderBadge as bdg}from'../../lib/ui-kit.js?v=1c02285c';import{normalizeOnuId,parseStrictOnuId}from'./shared/device-identity.js?v=1c02285c';import{assertWirelessOk}from'./shared/receipts.js?v=1c02285c';export const FTTR_BATCH_API='/api/wireless/fttr/batch';const mkBtn=(label,cls,dis,onClick)=>
+import{h,clearEl,renderAlert as alrt,renderBadge as bdg}from'../../lib/ui-kit.js?v=443c1819';import{normalizeOnuId,parseStrictOnuId}from'./shared/device-identity.js?v=443c1819';import{assertWirelessOk}from'./shared/receipts.js?v=443c1819';export const FTTR_BATCH_API='/api/wireless/fttr/batch';const mkBtn=(label,cls,dis,onClick)=>
 h('button',{type:'button',class:cls?`btn ${cls}`:'btn',disabled:Boolean(dis),onClick},label);const row=(gap,...ch)=>
 h('div',{class:'row',style:{gap:`${gap}px`,flexWrap:'wrap',alignItems:'center'}},...ch);const spread=(gap,...ch)=>
 h('div',{class:'spread',style:{gap:`${gap}px`,flexWrap:'wrap',alignItems:'center'}},...ch);const fld=(label,el,hint)=>

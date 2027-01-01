@@ -25,7 +25,7 @@ pub use cache::{
 pub(crate) use home::collect_sysfs_ports;
 pub(crate) use home::write_npu_summary_for_board;
 pub use home::{
-    enrich_blackbox_raw_o1, fetch_pon_home_json, read_conntrack_total,
+    build_live_res_json, enrich_blackbox_raw_o1, fetch_pon_home_json, read_conntrack_total,
     read_flowtable_summary_with_fallback, FlowtableSummary,
 };
 pub use memory::MemoryLayout;

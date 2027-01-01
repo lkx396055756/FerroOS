@@ -796,6 +796,200 @@ fn build_pon_home_json_in_process() -> Option<String> {
     Some(w.into_string())
 }
 
+/// Lightweight live resource snapshot (CPU%, per-core frequency/load, memory,
+/// zRAM and thermal) read straight from procfs/sysfs.
+///
+/// The full `home` collector above also walks neighbours, Wi-Fi stations and
+/// PON ports and is cached for `TTL_PON_HOME_MS` (4 s). Feeding the System
+/// Resources page only from that cache meant CPU% and available memory really
+/// changed once every ~6 s (4 s cache vs 3 s SSE ticks). This helper is cheap
+/// (a handful of procfs/sysfs reads) and is emitted on every overview SSE tick
+/// as `live_res`, so those live readings refresh every tick instead.
+pub fn build_live_res_json() -> Option<String> {
+    let now_ms = monotonic_ms();
+    let snap = read_pon_shm_readonly();
+
+    let mut w = JsonWriter::with_capacity(1024);
+    w.begin_obj();
+
+    // CPU
+    let cpu0_khz = read_u64_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", 0);
+    let cpu0_khz = if cpu0_khz != 0 {
+        cpu0_khz
+    } else {
+        let p0 = read_u64_file("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq", 0);
+        if p0 != 0 {
+            p0
+        } else {
+            snap.map_or(0, |s| s.sys_cpu_cur_khz as u64)
+        }
+    };
+    let min_khz = {
+        let m0 = read_u64_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq", 0);
+        if m0 != 0 {
+            m0
+        } else {
+            read_u64_file("/sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq", 0)
+        }
+    };
+    let max_khz = {
+        let m0 = read_u64_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", 0);
+        if m0 != 0 {
+            m0
+        } else {
+            let p0 = read_u64_file("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", 0);
+            if p0 != 0 {
+                p0
+            } else {
+                snap.map_or(0, |s| s.sys_cpu_max_khz as u64)
+            }
+        }
+    };
+    let gov = read_line_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+        .or_else(|| read_line_trimmed("/sys/devices/system/cpu/cpufreq/policy0/scaling_governor"))
+        .unwrap_or_else(|| snap.map_or_else(String::new, |s| cstr_from_buf(&s.sys_cpu_gov).to_string()));
+    let pct = sample_cpu_pct(now_ms);
+    let cpu_cores = (pct.core_count as usize)
+        .max(pct.per_core_pct.len())
+        .max(2);
+    let mut per_core_khz: Vec<u64> = Vec::with_capacity(cpu_cores);
+    for idx in 0..cpu_cores {
+        let khz = read_u64_file(
+            &format!("/sys/devices/system/cpu/cpu{idx}/cpufreq/scaling_cur_freq"),
+            0,
+        );
+        let khz = if khz != 0 { khz } else { cpu0_khz };
+        per_core_khz.push(khz);
+    }
+    let cpu1_khz = per_core_khz.get(1).copied().unwrap_or(cpu0_khz);
+    let (load1, load5, load15) = read_line_trimmed("/proc/loadavg")
+        .and_then(|l| {
+            let mut it = l.split_ascii_whitespace();
+            Some((
+                it.next()?.to_string(),
+                it.next()?.to_string(),
+                it.next()?.to_string(),
+            ))
+        })
+        .unwrap_or_else(|| {
+            let l1 = snap
+                .map(|s| cstr_from_buf(&s.sys_load1).to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "0.00".to_string());
+            (l1, "0.00".to_string(), "0.00".to_string())
+        });
+
+    w.key_obj("cpu");
+    w.kv_u64("core_count", cpu_cores as u64);
+    w.kv_u64("cpu0_khz", cpu0_khz);
+    w.kv_u64("cpu1_khz", cpu1_khz);
+    w.key_arr("per_core_khz");
+    for &khz in &per_core_khz {
+        w.val_u64(khz);
+    }
+    w.end_arr();
+    w.kv_u64("min_khz", min_khz);
+    w.kv_u64("max_khz", max_khz);
+    w.kv_str("governor", &gov);
+    w.kv_u64("cpu0_pct", pct.cpu0_pct as u64);
+    w.kv_u64("cpu1_pct", pct.cpu1_pct as u64);
+    w.key_arr("per_core_pct");
+    for &p in &pct.per_core_pct {
+        w.val_u64(p as u64);
+    }
+    w.end_arr();
+    w.key_arr("cores_pct");
+    for &p in &pct.per_core_pct {
+        w.val_u64(p as u64);
+    }
+    w.end_arr();
+    w.kv_u64("total_pct", pct.total_pct as u64);
+    w.kv_u64("sirq_pct", pct.sirq_pct as u64);
+    w.kv_u64("irq_pct", pct.irq_pct as u64);
+    w.kv_u64("usr_pct", pct.usr_pct as u64);
+    w.kv_u64("sys_pct", pct.sys_pct as u64);
+    w.kv_str("load1", &load1);
+    w.kv_str("load5", &load5);
+    w.kv_str("load15", &load15);
+    w.end_obj();
+
+    // Memory & zRAM
+    let (mtot, mavail, mused, mfree, mbuf, mcache, mslab, mpct, ztot, zused, active) =
+        read_memory_info(snap.as_ref());
+    w.key_obj("memory");
+    w.kv_u64("total_kb", mtot as u64);
+    w.kv_u64("avail_kb", mavail as u64);
+    super::MemoryLayout::detect(None, mtot as u64).write_json(&mut w);
+    w.kv_u64("used_kb", mused as u64);
+    w.kv_u64("free_kb", mfree as u64);
+    w.kv_u64("buffers_kb", mbuf as u64);
+    w.kv_u64("cached_kb", mcache as u64);
+    w.kv_u64("slab_kb", mslab as u64);
+    match active {
+        Some(kb) => w.kv_u64("active_kb", u64::from(kb)),
+        None => w.kv_null("active_kb"),
+    }
+    w.kv_u64("used_pct", mpct as u64);
+    w.kv_u64("zram_total_kb", ztot as u64);
+    w.kv_u64("zram_used_kb", zused as u64);
+    if let Some((orig, comp, phys, peak, saved)) =
+        read_line_trimmed("/sys/block/zram0/mm_stat").and_then(|l| parse_zram_mm_stat(&l))
+    {
+        w.kv_u64("zram_original_bytes", orig);
+        w.kv_u64("zram_compressed_bytes", comp);
+        w.kv_u64("zram_physical_bytes", phys);
+        w.kv_u64("zram_peak_bytes", peak);
+        w.kv_u64("zram_saved_bytes", saved);
+    } else {
+        w.kv_null("zram_original_bytes");
+        w.kv_null("zram_compressed_bytes");
+        w.kv_null("zram_physical_bytes");
+        w.kv_null("zram_peak_bytes");
+        w.kv_null("zram_saved_bytes");
+    }
+    w.end_obj();
+
+    // Thermal
+    let fallback_wifi_temps =
+        if snap.as_ref().is_none_or(|s| s.sys_temp_wifi5_x10 <= -1000 || s.sys_temp_wifi24_x10 <= -1000) {
+            read_hwmon_wifi_temps(None)
+        } else {
+            (None, None)
+        };
+    w.key_obj("thermal");
+    if let Some(s) = snap.as_ref().filter(|s| s.sys_temp_cpu_x10 > -1000) {
+        w.kv_f64("soc_c", s.sys_temp_cpu_x10 as f64 / 10.0, 1);
+    } else if let Some(c) = read_soc_temp_c_in(None) {
+        w.kv_f64("soc_c", c, 1);
+    } else {
+        w.kv_null("soc_c");
+    }
+    if let Some(s) = snap.as_ref().filter(|s| s.sys_temp_wifi5_x10 > -1000) {
+        w.kv_f64("wifi5_c", s.sys_temp_wifi5_x10 as f64 / 10.0, 1);
+    } else if let Some(t5) = fallback_wifi_temps.1 {
+        w.kv_f64("wifi5_c", t5, 1);
+    } else {
+        w.kv_null("wifi5_c");
+    }
+    if let Some(s) = snap.as_ref().filter(|s| s.sys_temp_wifi24_x10 > -1000) {
+        w.kv_f64("wifi24_c", s.sys_temp_wifi24_x10 as f64 / 10.0, 1);
+    } else if let Some(t24) = fallback_wifi_temps.0 {
+        w.kv_f64("wifi24_c", t24, 1);
+    } else {
+        w.kv_null("wifi24_c");
+    }
+    if let Some(s) = snap.as_ref().filter(|s| s.opt_valid_ddm != 0) {
+        w.kv_f64("optical_c", s.opt_temp_x100 as f64 / 100.0, 2);
+    } else {
+        w.kv_null("optical_c");
+    }
+    w.end_obj();
+
+    w.end_obj();
+    let out = w.into_string();
+    is_valid_json_obj(&out).then_some(out)
+}
+
 /// Zero-fork in-process equivalent of `ubus call zte.pon home` JSON snapshot (CPU, mem, 4-ch
 /// thermal, PON O5+DDM, WAN bps/rtt, NPU, WOE, 6 physical ports, wired/wireless clients).
 /// Touches `/var/run/zte-pon.shm` viewer heartbeat ONLY when actively invoked.
@@ -2190,6 +2384,27 @@ fn compute_internet_verdict(
 mod tests {
     use std::sync::Mutex;
     use super::*;
+
+    #[test]
+    fn live_res_payload_exposes_cpu_memory_and_thermal_without_heavy_home() {
+        let Some(raw) = build_live_res_json() else {
+            return; // procfs unavailable on this host (non-Linux dev box)
+        };
+        let v = ferro_common::json::JsonValue::parse(&raw).expect("valid live_res json");
+        let cpu = v.get("cpu").expect("live_res.cpu");
+        assert!(cpu.get_u64("core_count").is_some(), "cpu.core_count");
+        assert!(cpu.get_u64("total_pct").is_some(), "cpu.total_pct");
+        assert!(cpu.get_array("per_core_pct").is_some(), "cpu.per_core_pct");
+        assert!(cpu.get_str("load1").is_some(), "cpu.load1");
+        let mem = v.get("memory").expect("live_res.memory");
+        assert!(mem.get_u64("total_kb").is_some(), "memory.total_kb");
+        assert!(mem.get_u64("avail_kb").is_some(), "memory.avail_kb");
+        assert!(mem.get_u64("zram_total_kb").is_some(), "memory.zram_total_kb");
+        let th = v.get("thermal").expect("live_res.thermal");
+        for k in ["soc_c", "wifi5_c", "wifi24_c", "optical_c"] {
+            assert!(th.get(k).is_some(), "thermal.{k} must be present (may be null)");
+        }
+    }
 
     #[test]
     fn parses_wifi_stas_before_paren_and_bridge_verdict() {
