@@ -2508,6 +2508,7 @@ mod tests {
                 shadow_path: shadow,
             },
             session_ttl_secs: 3600,
+            session_idle_ttl_secs: crate::auth::DEFAULT_SESSION_IDLE_TTL_SECS,
             secure_cookie: false,
         });
         assert!(auth.is_password_empty());

@@ -26,6 +26,9 @@ use crate::crypto::{ct_eq, hash_password_salted, random_hex_token, verify_passwo
 pub const SESSION_COOKIE_NAME: &str = "ferro_session";
 pub const CSRF_HEADER_NAME: &str = "x-ferro-csrf";
 pub const DEFAULT_SESSION_TTL_SECS: u64 = 12 * 3600;
+/// Idle (sliding) session timeout: a session that receives no authenticated
+/// request (and no live SSE heartbeat touch) for 10 minutes is auto-deleted.
+pub const DEFAULT_SESSION_IDLE_TTL_SECS: u64 = 600;
 pub const DEFAULT_SHADOW_PATH: &str = "/etc/shadow";
 const MAX_ACTIVE_SESSIONS: usize = 64;
 const LOGIN_RATE_MAX_FAILURES: u32 = 5;
@@ -63,6 +66,9 @@ pub struct AuthConfig {
     pub username: String,
     pub credential_source: CredentialSource,
     pub session_ttl_secs: u64,
+    /// Idle timeout: sessions unused for this long are auto-deleted (sliding expiry,
+    /// refreshed on every authenticated request / SSE heartbeat touch).
+    pub session_idle_ttl_secs: u64,
     /// When true, always emit `Secure` on `Set-Cookie` and require `https://` Origin.
     /// Even when false (e.g. local HTTP dev/test), `X-Forwarded-Proto: https` automatically
     /// enforces `Secure` cookies and `https://` Origin matching.
@@ -77,6 +83,7 @@ impl AuthConfig {
             username: username.to_string(),
             credential_source: CredentialSource::SystemShadow { shadow_path },
             session_ttl_secs: DEFAULT_SESSION_TTL_SECS,
+            session_idle_ttl_secs: DEFAULT_SESSION_IDLE_TTL_SECS,
             secure_cookie: true,
         }
     }
@@ -88,6 +95,7 @@ impl AuthConfig {
             username: username.to_string(),
             credential_source: CredentialSource::HashFile { path },
             session_ttl_secs: DEFAULT_SESSION_TTL_SECS,
+            session_idle_ttl_secs: DEFAULT_SESSION_IDLE_TTL_SECS,
             secure_cookie: true,
         }
     }
@@ -99,6 +107,7 @@ impl AuthConfig {
             username: username.to_string(),
             credential_source: CredentialSource::SaltedHash(salted_hash),
             session_ttl_secs: DEFAULT_SESSION_TTL_SECS,
+            session_idle_ttl_secs: DEFAULT_SESSION_IDLE_TTL_SECS,
             secure_cookie: true,
         }
     }
@@ -126,6 +135,9 @@ pub struct SessionRecord {
     pub csrf_token: String,
     pub created_at_sec: u64,
     pub expires_at_sec: u64,
+    /// Last authenticated activity (request validation or SSE heartbeat touch).
+    /// Sessions idle beyond `session_idle_ttl_secs` are auto-deleted (sliding expiry).
+    pub last_seen_sec: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -975,11 +987,16 @@ impl AuthEngine {
             csrf_token: random_hex_token(),
             created_at_sec: now_sec,
             expires_at_sec: now_sec.saturating_add(self.cfg.session_ttl_secs),
+            last_seen_sec: now_sec,
         };
 
         let mut map = self.sessions.lock().unwrap();
-        // Prune expired sessions first
-        map.retain(|_, s| s.expires_at_sec > now_sec);
+        // Prune expired AND idle-timed-out sessions first
+        let idle_ttl = self.cfg.session_idle_ttl_secs;
+        map.retain(|_, s| {
+            s.expires_at_sec > now_sec
+                && now_sec.saturating_sub(s.last_seen_sec) < idle_ttl
+        });
         if map.len() >= MAX_ACTIVE_SESSIONS {
             if let Some(oldest_key) = map
                 .iter()
@@ -994,6 +1011,11 @@ impl AuthEngine {
     }
 
     /// Validate a session cookie against active server-side sessions.
+    ///
+    /// Enforces BOTH the absolute expiry (`expires_at_sec`) and the sliding idle
+    /// timeout (`session_idle_ttl_secs` since `last_seen_sec`). On success the
+    /// session's `last_seen_sec` is refreshed to `now_sec`, so an actively used
+    /// session never times out; an idle one is removed (auto-deleted).
     pub fn validate_cookie(
         &self,
         cookie_header: Option<&str>,
@@ -1010,11 +1032,34 @@ impl AuthEngine {
         let Some(rec) = map.get(sid).cloned() else {
             return Err(AuthError::InvalidOrExpiredSession);
         };
-        if rec.expires_at_sec <= now_sec {
+        if rec.expires_at_sec <= now_sec
+            || now_sec.saturating_sub(rec.last_seen_sec) >= self.cfg.session_idle_ttl_secs
+        {
             map.remove(sid);
             return Err(AuthError::InvalidOrExpiredSession);
         }
-        Ok(rec)
+        let mut fresh = rec.clone();
+        fresh.last_seen_sec = now_sec;
+        map.insert(sid.to_string(), fresh.clone());
+        Ok(fresh)
+    }
+
+    /// Refresh a live session's idle timer (SSE heartbeat touch). Returns `false` when
+    /// the session no longer exists or has expired/idled out (in which case the entry
+    /// is deleted), so callers can drop the connection immediately.
+    pub fn touch_session(&self, session_id: &str, now_sec: u64) -> bool {
+        let mut map = self.sessions.lock().unwrap();
+        let Some(rec) = map.get_mut(session_id) else {
+            return false;
+        };
+        if rec.expires_at_sec <= now_sec
+            || now_sec.saturating_sub(rec.last_seen_sec) >= self.cfg.session_idle_ttl_secs
+        {
+            map.remove(session_id);
+            return false;
+        }
+        rec.last_seen_sec = now_sec;
+        true
     }
 
     /// Revoke an active session by ID. Returns true if an active session existed.
@@ -1141,10 +1186,14 @@ impl AuthEngine {
         self.sessions.lock().unwrap().len()
     }
 
-    /// Return all non-expired active sessions (pruning stale entries).
+    /// Return all non-expired active sessions (pruning stale AND idle-timed-out entries).
     pub fn list_sessions(&self, now_sec: u64) -> Vec<SessionRecord> {
+        let idle_ttl = self.cfg.session_idle_ttl_secs;
         let mut map = self.sessions.lock().unwrap();
-        map.retain(|_, s| s.expires_at_sec > now_sec);
+        map.retain(|_, s| {
+            s.expires_at_sec > now_sec
+                && now_sec.saturating_sub(s.last_seen_sec) < idle_ttl
+        });
         let mut out: Vec<SessionRecord> = map.values().cloned().collect();
         out.sort_by_key(|s| s.created_at_sec);
         out
@@ -1199,5 +1248,93 @@ mod tests {
         assert!(auth
             .login_with_ip("root", "Secret#9", "192.168.10.2", 1034)
             .is_ok());
+    }
+
+    #[test]
+    fn idle_session_is_auto_deleted_after_ten_minutes() {
+        let auth = AuthEngine::new(AuthConfig::for_test_only("root", "Secret#9"));
+        let sess = auth.login("root", "Secret#9", 100).unwrap();
+        let cookie = format!("{}={}", SESSION_COOKIE_NAME, sess.session_id);
+
+        // 599s later (just under the 600s idle TTL): still valid.
+        assert!(auth.validate_cookie(Some(&cookie), 100 + 599).is_ok());
+        assert_eq!(auth.active_session_count(), 1);
+
+        // Another 600s with NO activity in between (total idle since last_seen
+        // at 699 is exactly 600s): idle timeout fires and the session is deleted.
+        assert_eq!(
+            auth.validate_cookie(Some(&cookie), 699 + 600),
+            Err(AuthError::InvalidOrExpiredSession)
+        );
+        assert_eq!(auth.active_session_count(), 0);
+    }
+
+    #[test]
+    fn sliding_idle_timeout_refreshes_on_each_authenticated_request() {
+        let auth = AuthEngine::new(AuthConfig::for_test_only("root", "Secret#9"));
+        let sess = auth.login("root", "Secret#9", 0).unwrap();
+        let cookie = format!("{}={}", SESSION_COOKIE_NAME, sess.session_id);
+
+        // Activity every 500s keeps the session alive indefinitely despite the
+        // 600s idle TTL (sliding refresh on every validation).
+        for t in 1..=10u64 {
+            assert!(auth.validate_cookie(Some(&cookie), t * 500).is_ok());
+        }
+        assert_eq!(auth.active_session_count(), 1);
+
+        // Once activity stops for 600s, the session is auto-deleted.
+        assert_eq!(
+            auth.validate_cookie(Some(&cookie), 5000 + 600),
+            Err(AuthError::InvalidOrExpiredSession)
+        );
+        assert_eq!(auth.active_session_count(), 0);
+    }
+
+    #[test]
+    fn touch_session_keeps_live_pages_alive_and_drops_dead_ones() {
+        let auth = AuthEngine::new(AuthConfig::for_test_only("root", "Secret#9"));
+        let sess = auth.login("root", "Secret#9", 100).unwrap();
+        let cookie = format!("{}={}", SESSION_COOKIE_NAME, sess.session_id);
+
+        // Simulate an open overview page: SSE heartbeat touches every 15s for 20 min.
+        let mut t = 100u64;
+        while t < 100 + 1200 {
+            t += 15;
+            assert!(auth.touch_session(&sess.session_id, t));
+        }
+        assert_eq!(auth.active_session_count(), 1);
+        // The page never stops making API calls while it stays open.
+        assert!(auth.validate_cookie(Some(&cookie), t).is_ok());
+
+        // Touches stop (page closed): after 600s of idleness the session is gone.
+        assert!(!auth.touch_session(&sess.session_id, t + 600));
+        assert_eq!(auth.active_session_count(), 0);
+        assert_eq!(
+            auth.validate_cookie(Some(&cookie), t + 600),
+            Err(AuthError::InvalidOrExpiredSession)
+        );
+    }
+
+    #[test]
+    fn absolute_ttl_still_caps_long_lived_active_sessions() {
+        let mut cfg = AuthConfig::for_test_only("root", "Secret#9");
+        cfg.session_ttl_secs = 3600;
+        cfg.session_idle_ttl_secs = 600;
+        let auth = AuthEngine::new(cfg);
+        let sess = auth.login("root", "Secret#9", 0).unwrap();
+        let cookie = format!("{}={}", SESSION_COOKIE_NAME, sess.session_id);
+
+        // Continuous activity with 500s gaps until the 3600s absolute cap...
+        let mut t = 0u64;
+        while t + 500 < 3600 {
+            t += 500;
+            assert!(auth.validate_cookie(Some(&cookie), t).is_ok());
+        }
+        // ...the absolute TTL still terminates the session.
+        assert_eq!(
+            auth.validate_cookie(Some(&cookie), 3600),
+            Err(AuthError::InvalidOrExpiredSession)
+        );
+        assert_eq!(auth.active_session_count(), 0);
     }
 }

@@ -2503,6 +2503,7 @@ pub fn handle_security_sessions_get(
         w.kv_str("username", &s.username);
         w.kv_u64("created_at_sec", s.created_at_sec);
         w.kv_u64("expires_at_sec", s.expires_at_sec);
+        w.kv_u64("last_seen_sec", s.last_seen_sec);
         w.kv_bool("current", current_sid == Some(s.session_id.as_str()));
         w.end_obj();
     }

@@ -141,6 +141,16 @@ async function renderAccountTab(ctx, reload, track = passTrack, setDraftCheck = 
         },
         { label: '会话编号', mono: true, render: (r) => r.session_ref || r.ref || `会话 #${r._i + 1}` },
         { label: '登录时间', mono: true, render: (r) => fmtTs(r.created_at_sec) },
+        {
+          label: '最后活跃',
+          mono: true,
+          render: (r) => h(
+            'div',
+            null,
+            h('div', null, r.last_seen_sec ? fmtTs(r.last_seen_sec) : '—'),
+            muted('闲置 10 分钟自动过期', true),
+          ),
+        },
         { label: '剩余有效期', render: (r) => h('div', null, h('div', null, fmtRemain(r.expires_at_sec)), r.expires_at_sec ? muted(fmtTs(r.expires_at_sec), true) : null) },
         {
           label: '操作', align: 'right',

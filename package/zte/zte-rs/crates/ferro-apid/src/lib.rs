@@ -55,8 +55,8 @@ pub mod zmesh;
 pub use auth::{
     extract_cookie, has_forbidden_query_token, lookup_shadow_hash, parse_url_origin,
     validate_same_origin, validate_same_origin_with_proxy, verify_stored_hash, AuthConfig,
-    AuthEngine, AuthError, CredentialSource, SessionRecord, CSRF_HEADER_NAME, DEFAULT_SHADOW_PATH,
-    SESSION_COOKIE_NAME,
+    AuthEngine, AuthError, CredentialSource, SessionRecord, CSRF_HEADER_NAME,
+    DEFAULT_SESSION_IDLE_TTL_SECS, DEFAULT_SHADOW_PATH, SESSION_COOKIE_NAME,
 };
 pub use backend::run_cli;
 pub use crypto::{

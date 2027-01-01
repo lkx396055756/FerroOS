@@ -2403,7 +2403,7 @@ fn handle_sse_stream(
 
     let sub = match shared
         .sse
-        .subscribe_with_topics(session_id, last_event_id, topics_mask)
+        .subscribe_with_topics(session_id.clone(), last_event_id, topics_mask)
     {
         Ok(s) => {
             wake_blackbox_loop(shared);
@@ -2484,6 +2484,18 @@ fn handle_sse_stream(
     loop {
         if shared.stop.load(Ordering::Acquire) {
             break;
+        }
+        // Sliding idle-session touch: a live SSE stream keeps its login session
+        // alive; if the session was revoked or idled out (10 min with no page
+        // activity), emit auth.revoked and close per events.yaml semantics.
+        if shared.auth.config().require_auth {
+            if !shared.auth.touch_session(&session_id, realtime_sec()) {
+                let _ = stream.write_all(
+                    b"event: auth.revoked\ndata: {\"reason\":\"session_revoked\"}\n\n",
+                );
+                let _ = stream.flush();
+                break;
+            }
         }
         match sub.recv_timeout(heartbeat) {
             SseRecv::Event(ev) => {
