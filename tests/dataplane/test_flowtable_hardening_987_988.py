@@ -298,6 +298,22 @@ class FlowtableHardening987And988Tests(unittest.TestCase):
     def test_c_988_ctrl_udp_9_port_exclusion_and_3478_pppoe_preserved(self):
         ctrl_fn = _extract_func(self.offload_c_offline, "static bool zx279133_flow_ctrl_udp_port(")
         parse_fn = _extract_func(self.offload_c_offline, "\nzx279133_flow_parse(")
+        # Since Patch 991 the kernel-side filter delegates to the ferro-npu-kcore
+        # ABI (`ferro_npu_flow_is_ctrl_udp_port`); the authoritative 9-port list
+        # lives in Rust. Parse it and generate the C stub so the snippet stays
+        # self-contained while pinning the Rust list to exactly those 9 ports.
+        key_rs = (
+            ROOT / "package/zte/ferro-kcore/crates/ferro-npu-kcore/src/flow/key.rs"
+        ).read_text()
+        m = re.search(
+            r"pub const fn is_ctrl_udp_port\(port: u16\) -> bool \{\s*"
+            r"matches!\(port,\s*([0-9]+(?:\s*\|\s*[0-9]+)*)\s*\)",
+            key_rs,
+        )
+        self.assertIsNotNone(m, "ferro-npu-kcore flow::key::is_ctrl_udp_port not found")
+        rust_ports = sorted(int(x) for x in re.split(r"\s*\|\s*", m.group(1)))
+        self.assertEqual(rust_ports, [53, 67, 68, 123, 546, 547, 1900, 5060, 5353])
+        ports_arr = ", ".join(str(p) for p in rust_ports)
         # Verify the exact call site in zx279133_flow_parse uses *ip_proto == IPPROTO_UDP + ntohs()
         self.assertIn(
             "if (*ip_proto == IPPROTO_UDP &&\n"
@@ -317,6 +333,17 @@ typedef uint16_t __be16;
 #define IPPROTO_UDP 17
 static inline __be16 htons(u16 x) { return __builtin_bswap16(x); }
 static inline u16 ntohs(__be16 x) { return __builtin_bswap16(x); }
+
+static const u16 FERRO_CTRL_UDP_PORTS[] = { """ + ports_arr + r""" };
+
+/* Mirrors ferro-npu-kcore flow::key::is_ctrl_udp_port via the kcore ABI. */
+static uint8_t ferro_npu_flow_is_ctrl_udp_port(u16 sport, u16 dport) {
+    for (unsigned i = 0; i < sizeof(FERRO_CTRL_UDP_PORTS) / sizeof(FERRO_CTRL_UDP_PORTS[0]); i++) {
+        if (FERRO_CTRL_UDP_PORTS[i] == sport || FERRO_CTRL_UDP_PORTS[i] == dport)
+            return 1;
+    }
+    return 0;
+}
 
 """ + ctrl_fn + r"""
 

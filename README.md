@@ -1,6 +1,6 @@
-# FerroOS 6.5.0 · 铁核旗舰版
+# FerroOS 6.6.0 · 铁核旗舰版
 
-[![稳定版 6.5.0](https://img.shields.io/badge/FerroOS-6.5.0-0759c7)][release] ![稳定通道序号 650](https://img.shields.io/badge/OTA-650-087d72) [![Linux 7.3.10](https://img.shields.io/badge/Linux-7.3.10-273b52)][kmods] [![OpenWrt 25.12](https://img.shields.io/badge/OpenWrt-25.12-007da5)](https://openwrt.org/) [![GPL-2.0-only](https://img.shields.io/badge/license-GPL--2.0--only-536175)](COPYING)
+[![稳定版 6.6.0](https://img.shields.io/badge/FerroOS-6.6.0-0759c7)][release] ![稳定通道序号 660](https://img.shields.io/badge/OTA-660-087d72) [![Linux 7.3.10](https://img.shields.io/badge/Linux-7.3.10-273b52)][kmods] [![OpenWrt 25.12](https://img.shields.io/badge/OpenWrt-25.12-007da5)](https://openwrt.org/) [![GPL-2.0-only](https://img.shields.io/badge/license-GPL--2.0--only-536175)](COPYING)
 
 面向中兴 ZTE ZXEN **G100S-17N3、G100P-17N3、G100P-17N6** 的开源全栈 **C + Rust** 10G 光猫路由系统，把光纤接入、Wi-Fi 7、FTTR 和硬件转发放进同一个 Web 工作台。
 
@@ -8,7 +8,7 @@
 
 > **已有 FerroOS？** 优先在「系统设置 → 常规与固件」检查更新。**仍在出厂系统？** 先看下方机型表和迁移指南，不要把日常升级包写进出厂分区。
 
-## 6.5.0「FerroGate」核心更新
+## 6.6.0 核心更新
 
 | 功能 | 本版变化 | 在哪里查看 |
 | :-- | :-- | :-- |
@@ -52,7 +52,7 @@
 
 1. 先导出配置，单独备份自装应用数据，确认供电稳定。
 2. 在「系统设置 → 常规与固件」检查更新，核对目标版本、板型及保留配置选项，再下载升级。重启后检查版本、网络、无线和应用状态。
-3. 本版稳定通道为 **`6.5.0` / `seq=650`**。客户端检查[更新清单][ota]、[清单签名][ota-sig]、镜像签名与防降级序号。离线升级只上传对应板型的 `.bin`。
+3. 本版稳定通道为 **`6.6.0` / `seq=660`**。客户端检查[更新清单][ota]、[清单签名][ota-sig]、镜像签名与防降级序号。离线升级只上传对应板型的 `.bin`。
 4. 安装内核模块时使用[本版签名软件源][kmods]。内核版本相同也要核对构建 ABI，勿混装其他版本的模块或强行忽略依赖。
 
 ### 常用命令
@@ -93,15 +93,15 @@ npu-qos flow --help
 
 项目基于 [OpenWrt](https://openwrt.org/)、[iStoreOS](https://github.com/istoreos/istoreos) 和 [ZWRT](https://github.com/fxfall/ZWRT)。感谢 [Allen-1002](https://github.com/Allen-1002)、[mayipashu](https://github.com/mayipashu)、[568379030](https://github.com/568379030) 等社区贡献者对平台、FTTR、物理 WAN 与 Wi-Fi 转发的贡献。项目按 [GPL-2.0-only](COPYING) 发布，各组件遵循各自许可。
 
-[release]: https://github.com/Heroicus/FerroOS/releases/tag/v6.5.0
-[sums]: https://github.com/Heroicus/FerroOS/releases/download/v6.5.0/SHA256SUMS.txt
-[bridge]: https://github.com/Heroicus/FerroOS/releases/download/v6.5.0/FerroOS-G100-17N3-6.5.0-256M-ota-bridge.bin
-[n3-bin]: https://github.com/Heroicus/FerroOS/releases/download/v6.5.0/FerroOS-G100-17N3-6.5.0.bin
-[n3-ram]: https://github.com/Heroicus/FerroOS/releases/download/v6.5.0/FerroOS-G100-17N3-6.5.0-transit.itb
-[n3-pkgs]: https://github.com/Heroicus/FerroOS/releases/download/v6.5.0/FerroOS-G100-17N3-6.5.0.manifest
-[n6-ram]: https://github.com/Heroicus/FerroOS/releases/download/v6.5.0/FerroOS-G100-17N6-6.5.0-transit.itb
-[n6-bin]: https://github.com/Heroicus/FerroOS/releases/download/v6.5.0/FerroOS-G100-17N6-6.5.0.bin
-[n6-pkgs]: https://github.com/Heroicus/FerroOS/releases/download/v6.5.0/FerroOS-G100-17N6-6.5.0.manifest
+[release]: https://github.com/Heroicus/FerroOS/releases/tag/v6.6.0
+[sums]: https://github.com/Heroicus/FerroOS/releases/download/v6.6.0/SHA256SUMS.txt
+[bridge]: https://github.com/Heroicus/FerroOS/releases/download/v6.6.0/FerroOS-G100-17N3-6.6.0-256M-ota-bridge.bin
+[n3-bin]: https://github.com/Heroicus/FerroOS/releases/download/v6.6.0/FerroOS-G100-17N3-6.6.0.bin
+[n3-ram]: https://github.com/Heroicus/FerroOS/releases/download/v6.6.0/FerroOS-G100-17N3-6.6.0-transit.itb
+[n3-pkgs]: https://github.com/Heroicus/FerroOS/releases/download/v6.6.0/FerroOS-G100-17N3-6.6.0.manifest
+[n6-ram]: https://github.com/Heroicus/FerroOS/releases/download/v6.6.0/FerroOS-G100-17N6-6.6.0-transit.itb
+[n6-bin]: https://github.com/Heroicus/FerroOS/releases/download/v6.6.0/FerroOS-G100-17N6-6.6.0.bin
+[n6-pkgs]: https://github.com/Heroicus/FerroOS/releases/download/v6.6.0/FerroOS-G100-17N6-6.6.0.manifest
 [kmods]: https://github.com/Heroicus/ZWRT-G100S-17N3/tree/gh-pages/kmods
 [ota]: https://heroicus.github.io/ZWRT-G100S-17N3/ota/latest.json
 [ota-sig]: https://heroicus.github.io/ZWRT-G100S-17N3/ota/latest.json.sig

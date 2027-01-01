@@ -553,10 +553,10 @@ class ReleaseTests(unittest.TestCase):
 
     def test_lan1_manifest(self):
         _, packages = self.companion_fixture()
-        packages["kernel"] = "7.3.10~" + "a" * 32 + "-r45"
+        packages["kernel"] = "7.3.10~" + "a" * 32 + "-r46"
         packages["kmod-zte-zx279201"] = "7.3.10-r45"
         for name, ver in (
-            ("kmod-mt7996e", "7.3.10.2026.12.17~8ff5a5a1-r58"),
+            ("kmod-mt7996e", "7.3.10.2026.12.17~8ff5a5a1-r60"),
             ("kmod-zte-npu", "7.3.10-r45"),
             ("kmod-zte-npu-pon", "7.3.10-r45"),
             ("kmod-nf-flow", "7.3.10-r45"),
