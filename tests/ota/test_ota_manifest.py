@@ -788,9 +788,10 @@ class TestRpcdAndAcl(unittest.TestCase):
         uci_text = UCI_CONFIG.read_text(encoding="utf-8")
         self.assertIn("config ota 'main'", uci_text)
         self.assertIn("option channel 'stable'", uci_text)
-        self.assertIn("option manifest_url 'https://heroicus.github.io/ZWRT-G100S-17N3/ota/latest.json'", uci_text)
-        self.assertIn("option mirror_mode 'auto'", uci_text)
-        self.assertIn("option mirror_prefix 'https://ota.heroicus.cn/'", uci_text)
+        self.assertIn("option manifest_url 'https://raw.githubusercontent.com/lkx396055756/FerroOS/main/ota/latest.json'", uci_text)
+        self.assertIn("option mirror_mode 'custom'", uci_text)
+        self.assertIn("option mirror_prefix ''", uci_text)
+        self.assertIn("option custom_manifest_url 'https://raw.githubusercontent.com/lkx396055756/FerroOS/main/ota/latest.json'", uci_text)
         self.assertIn("option check_interval_hours '4'", uci_text)
 
         self.assertTrue(HOTPLUG_SCRIPT.is_file(), f"Missing hotplug script: {HOTPLUG_SCRIPT}")
