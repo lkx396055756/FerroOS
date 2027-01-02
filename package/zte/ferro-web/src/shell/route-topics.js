@@ -30,7 +30,10 @@ export const ROUTE_TOPIC_MAP = {
   'services/dns': ['dns'],
   'services/access': ['portal'],
   'services/ddns': ['ddns', 'upnp'],
-  'services/gate': ['gate'],
+  // FerroGate config console loads strictly on demand: `gate.delta` carries the
+  // full hardware topology payload (`/api/gate/topology`) and triggers a silent
+  // full-view re-render + 4 REST GETs every 8s, colliding with interactive opens.
+  'services/gate': [],
   'services/storage': ['storage'],
   'services/tools': ['tools'],
   'system/general': ['sys_general'],

@@ -1882,7 +1882,7 @@ test('topicsForRoute covers all 10 domains / 35 sidebar routes (top-level overvi
     const topics = topicsForRoute(parseHash(`#${route}`));
     assert.deepEqual(topics, ROUTE_TOPIC_MAP[route], `topicsForRoute mismatch for ${route}`);
     assert.notEqual(topics, ROUTE_TOPIC_MAP[route], `topicsForRoute must return a copy for ${route}`);
-    if (route === 'lab/blackbox' || route === 'security/firewall') {
+    if (route === 'lab/blackbox' || route === 'security/firewall' || route === 'services/gate') {
       assert.deepEqual(topics, []);
     } else {
       assert.ok(topics.length > 0, `expected non-empty topics for ${route}`);
@@ -1900,6 +1900,8 @@ test('topicsForRoute covers all 10 domains / 35 sidebar routes (top-level overvi
   assert.deepEqual(topicsForRoute({ domain: 'services', subRoute: 'portal' }), ['portal']);
   assert.deepEqual(topicsForRoute(parseHash('#system/setup')), []);
   assert.deepEqual(topicsForRoute(parseHash('#lab/blackbox')), []);
+  assert.deepEqual(topicsForRoute(parseHash('#services/gate?tab=acme')), [], 'ferrogate console must not trigger 8s topology SSE re-render');
+  assert.deepEqual(topicsForRoute(parseHash('#overview/topology')), ['overview', 'clients', 'gate'], 'topology canvas still receives gate.delta');
   assert.deepEqual(topicsForRoute(parseHash('#overview/timemachine')), []);
   assert.deepEqual(topicsForRoute(parseHash('#security/pppoe')), ['pppoe']);
   assert.deepEqual(topicsForRoute(parseHash('#security/portal')), ['portal']);
