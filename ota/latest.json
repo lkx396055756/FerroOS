@@ -1,22 +1,22 @@
 {
   "schema": "zwrt-ota-manifest/v1",
-  "generated_at": "2027-01-02T03:19:17Z",
+  "generated_at": "2027-01-02T16:18:10Z",
   "channels": {
     "stable": {
-      "release_sequence": 100009,
-      "expires_at": 1830395957,
-      "build_id": "56d995f739a21738de1010932bab42b06aaff1c2",
-      "version": "6.6.9",
-      "published_at": "2027-01-02T03:19:17Z",
+      "release_sequence": 100010,
+      "expires_at": 1830442690,
+      "build_id": "d14c02283fb6a11e6319d581dfda52ba4a4af1d5",
+      "version": "6.6.10",
+      "published_at": "2027-01-02T16:18:10Z",
       "notes": "F7005MV3 self-hosted FerroOS build; signed by repository OTA key.",
       "min_version": "1.0.0",
       "boards": {
         "zte,f7005mv3": {
           "filename": "F7005MV3-FerroOS-sysupgrade.bin",
-          "size": 26849691,
-          "sha256": "bf69c2a0440c85929360e0ec41e360492f796cd29a197b86a3ff3541d477fc39",
+          "size": 26859931,
+          "sha256": "7205baf2a724be67b9d2e39937dda16216e2f0593eea3f90f0d3a028e3a590c2",
           "compat_version": "1.0",
-          "url": "https://github.com/lkx396055756/FerroOS/releases/download/daily-20270102-56d995f7-r10/F7005MV3-FerroOS-sysupgrade.bin"
+          "url": "https://github.com/lkx396055756/FerroOS/releases/download/daily-20270102-d14c0228-r11/F7005MV3-FerroOS-sysupgrade.bin"
         }
       }
     },
