@@ -812,71 +812,6 @@ fn apply_lan_power_settings(
 }
 
 #[allow(clippy::too_many_arguments)]
-/// Re-assert the saved LAN power-saving policy (`ferro_power_save`) at boot.
-///
-/// `apply_lan_power_settings()` only pushes hardware changes when the UCI config
-/// differs from its previous value (`eee_changed` / `cap_changed`).  After a
-/// reboot the PHY returns to its power-on defaults (RTL8221B: EEE enabled, all
-/// speeds advertised), so `lan_eee_enabled=0`/`low_power_mode=0` leaves EEE
-/// actually enabled and `lan_downspeed_1g=1` would be silently lost until the
-/// user re-saves the form.  This idempotent boot pass compares the live PHY
-/// state with the stored policy and only invokes ethtool when they differ.
-pub fn reconcile_lan_power_save_on_boot(sysroot: Option<&Path>) {
-    let live = is_live_openwrt_sysroot(sysroot);
-    let ethtool = if live { find_ethtool_bin() } else { None };
-    let (cfg, _) = load_power_save_config(sysroot);
-    let effective_eee = cfg.low_power_mode || cfg.lan_eee_enabled;
-    let board = BoardCapabilities::detect(sysroot);
-    let ports = discover_lan_ports_for_power(sysroot, &board);
-    if let Some(bin) = ethtool {
-        for (port, capable_2p5g) in &ports {
-            let p = port.as_str();
-            if let Ok((0, stdout, stderr)) = run_cmd_capture_timeout(bin, &["--show-eee", p], 1500) {
-                let (supported, enabled) = parse_ethtool_show_eee(&stdout, &stderr);
-                if supported {
-                    if let Some(cur) = enabled {
-                        if cur != effective_eee {
-                            let arg = if effective_eee { "on" } else { "off" };
-                            let _ = run_cmd_capture_timeout(bin, &["--set-eee", p, "eee", arg], 2000);
-                        }
-                    }
-                }
-            }
-            if *capable_2p5g && cfg.lan_downspeed_1g {
-                if let Ok((0, out, _)) = run_cmd_capture_timeout(bin, &[p], 1500) {
-                    if advertised_max_mbps(&out).is_some_and(|m| m > 1000) {
-                        let _ = run_cmd_capture_timeout(
-                            bin,
-                            &["-s", p, "autoneg", "on", "advertise", "0x02f"],
-                            2000,
-                        );
-                    }
-                }
-            }
-        }
-    } else if sysroot.is_some() {
-        // Deterministic sysroot test simulation (mirrors apply_lan_power_settings).
-        for (port, capable_2p5g) in &ports {
-            let net_dir = resolve_in_sysroot(sysroot, &format!("/sys/class/net/{port}"));
-            if is_truthy_str(read_sys_str(&net_dir.join("eee_supported")).as_deref()) {
-                if let Some(cur) =
-                    read_sys_str(&net_dir.join("eee_enabled")).map(|v| is_truthy_str(Some(&v)))
-                {
-                    if cur != effective_eee {
-                        let _ = fs::write(
-                            net_dir.join("eee_enabled"),
-                            if effective_eee { "1\n" } else { "0\n" },
-                        );
-                    }
-                }
-            }
-            if *capable_2p5g && cfg.lan_downspeed_1g && net_dir.join("advertised_mode").exists() {
-                let _ = fs::write(net_dir.join("advertised_mode"), "1000baseT/Full\n");
-            }
-        }
-    }
-}
-
 fn render_power_save_json(
     board: &BoardCapabilities,
     cfg: &PowerSaveConfig,
@@ -3903,50 +3838,6 @@ config zone
         assert_eq!(fs::read_to_string(pol0.join("scaling_governor")).unwrap().trim(), "userspace");
         assert!(body_skip_on.contains("\"warnings\":[]"), "body: {body_skip_on}");
 
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn boot_reconcile_enforces_saved_eee_and_1g_downspeed_policy() {
-        // PHY power-on defaults: EEE on, all speeds advertised.  Config says EEE off + 1G cap.
-        let root = make_sysroot("ps-reconcile");
-        fs::write(
-            root.join("proc/device-tree/compatible"),
-            "zte,f7005mv3\0zte,zx279133\0",
-        )
-        .unwrap();
-        let p1 = root.join("sys/class/net/lan1");
-        fs::create_dir_all(&p1).unwrap();
-        fs::write(p1.join("carrier"), "1\n").unwrap();
-        fs::write(p1.join("speed"), "2500\n").unwrap();
-        fs::write(p1.join("eee_supported"), "1\n").unwrap();
-        fs::write(p1.join("eee_enabled"), "1\n").unwrap();
-        fs::write(p1.join("advertised_mode"), "2500baseT/Full\n").unwrap();
-        let p2 = root.join("sys/class/net/lan2");
-        fs::create_dir_all(&p2).unwrap();
-        fs::write(p2.join("eee_supported"), "0\n").unwrap();
-        fs::write(
-            root.join("etc/config/ferro_power_save"),
-            "config power_save 'main'\n\toption low_power_mode '0'\n\toption lan_eee_enabled '0'\n\toption lan_downspeed_1g '1'\n",
-        )
-        .unwrap();
-
-        reconcile_lan_power_save_on_boot(Some(&root));
-        assert_eq!(fs::read_to_string(p1.join("eee_enabled")).unwrap().trim(), "0");
-        assert_eq!(
-            fs::read_to_string(p1.join("advertised_mode")).unwrap().trim(),
-            "1000baseT/Full"
-        );
-
-        // low_power_mode implies EEE on; state is reconciled back up when it was off.
-        fs::write(p1.join("eee_enabled"), "0\n").unwrap();
-        fs::write(
-            root.join("etc/config/ferro_power_save"),
-            "config power_save 'main'\n\toption low_power_mode '1'\n\toption lan_eee_enabled '0'\n\toption lan_downspeed_1g '0'\n",
-        )
-        .unwrap();
-        reconcile_lan_power_save_on_boot(Some(&root));
-        assert_eq!(fs::read_to_string(p1.join("eee_enabled")).unwrap().trim(), "1");
         let _ = fs::remove_dir_all(&root);
     }
 

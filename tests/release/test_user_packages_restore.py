@@ -113,8 +113,7 @@ fi
         self.assertIn("pkg-restore-state.json", INIT)
         self.assertIn("/usr/sbin/ferro-pkg-restore run --reason iface", HOTPLUG_PKG_IFACE.read_text(encoding="utf-8"))
         self.assertIn("/usr/sbin/ferro-pkg-restore run --reason ntp", HOTPLUG_PKG_NTP.read_text(encoding="utf-8"))
-        # 0045: the NTP hotplug must also wake restores stuck at waiting_wan.
-        self.assertIn('"waiting_(ntp|wan)"', HOTPLUG_PKG_NTP.read_text(encoding="utf-8"))
+        self.assertIn('"waiting_ntp"', HOTPLUG_PKG_NTP.read_text(encoding="utf-8"))
 
     def test_tar_sh_padding_for_zero_and_512_multiples(self):
         for size, expected_total in ((0, 512), (1, 1024), (511, 1024), (512, 1024), (513, 1536), (1024, 1536)):

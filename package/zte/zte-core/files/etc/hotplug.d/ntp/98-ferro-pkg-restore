@@ -2,15 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # Wake ferro-pkg-restore once NTP achieves stratum lock if restoration was
-# deferred due to invalid wall-clock / TLS certificate validity errors, or was
-# still waiting for WAN DNS when the interface came up.
+# deferred due to invalid wall-clock / TLS certificate validity errors.
 
-case "${ACTION:-}" in stratum|step) ;; *) exit 0 ;; esac
+[ "${ACTION:-}" = "stratum" ] || exit 0
 
 [ -x /usr/sbin/ferro-pkg-restore ] || exit 0
 
 [ -f /etc/backup/pkg-restore-state.json ] || exit 0
-grep -Eq '"state"[[:space:]]*:[[:space:]]*"waiting_(ntp|wan)"' /etc/backup/pkg-restore-state.json 2>/dev/null || exit 0
+grep -Eq '"state"[[:space:]]*:[[:space:]]*"waiting_ntp"' /etc/backup/pkg-restore-state.json 2>/dev/null || exit 0
 
 (
 	err_file="/tmp/.ferro-pkg-restore.ntp.$$"
