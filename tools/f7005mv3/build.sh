@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # =============================================================================
-# F7005MV3 FerroOS 自动构建（默认每 3 天一次）
+# F7005MV3 FerroOS 手动构建（仅由 workflow_dispatch 触发）
 #
 # 直接以本仓库 main 源码编译（已内置 F7005MV3 板型能力、防火墙页面修复与
 # OTA 自签公钥），编译 sysupgrade 与 initramfs 固件，逐项门禁校验后发布 release。
 #
 # 设计要点：
-#   - 只跟随本仓库 main 最新 commit；源码与构建配置均无变化时自动跳过（省配额）
-#   - 构建间隔闸门：距上次「成功」构建未满 MIN_INTERVAL_DAYS 天即跳过；
-#     cron 每天触发以保证失败后次日重试，闸门负责把实际编译压在 3 天一次
+#   - 只跟随本仓库 main 最新 commit；手动触发默认 FORCE_BUILD=1 直接完整编译
+#   - 构建间隔闸门：仅在 FORCE_BUILD!=1 时生效，距上次「成功」构建未满
+#     MIN_INTERVAL_DAYS 天即跳过（用于手动复用缓存的轻量触发）
 #   - 产物多重门禁：fwtool 板型元数据、manifest 关键包、rootfs 权限、私钥泄漏
 #   - 固件 Web 页一键 OTA：自签 usign 公钥编入固件，CI 用 OTA_SIGNING_KEY
 #     签发 ota/latest.json + .sig 并发布到 main，光猫「检查更新」直接指向
@@ -20,8 +20,8 @@
 #                         （见 .github/workflows/f7005mv3-build.yml）
 # 用法（本地）：         INSTALL_DEPS=0 FORCE_BUILD=1 bash tools/f7005mv3/build.sh
 # 环境变量：
-#   MIN_INTERVAL_DAYS=3   构建间隔天数（默认 3）
-#   FORCE_BUILD=1         突破间隔与增量闸门，强制编译
+#   MIN_INTERVAL_DAYS=3   手动关闭 force 时的间隔天数（默认 3）
+#   FORCE_BUILD=1         突破间隔与增量闸门，直接完整编译（默认 1）
 #   OTA_SIGNING_KEY       usign 私钥内容（GitHub Actions Secret；用于签发 OTA 清单）
 # =============================================================================
 set -euo pipefail
@@ -35,9 +35,9 @@ DEFCONFIG_FILE="$BUILD_DIR/tools/f7005mv3/ferroos-f7005mv3.defconfig"
 STATE_RELEASE="build-state"
 CACHE_RELEASE="build-cache"
 CACHE_FALLBACK_REPO="lkx396055756/F7005MV3-ferroOS"
-FORCE_BUILD="${FORCE_BUILD:-0}"
+FORCE_BUILD="${FORCE_BUILD:-1}"
 INSTALL_DEPS="${INSTALL_DEPS:-1}"
-# 构建间隔闸门：距上次「成功」构建未满 N 天就跳过（cron 仍每天触发，闸门保证精确间隔）
+# 构建间隔闸门：仅 FORCE_BUILD!=1 时生效，距上次「成功」构建未满 N 天即跳过
 MIN_INTERVAL_DAYS="${MIN_INTERVAL_DAYS:-3}"
 LOG="$BUILD_DIR/build-full.log"
 
@@ -55,7 +55,7 @@ on_exit() {
       echo "--- 日志尾部 ---"
       tail -n 400 "$LOG"
     } > "$BUILD_DIR/failure.log" || true
-    echo "::error::F7005MV3 daily build failed (exit $rc)，详见 failure.log"
+    echo "::error::F7005MV3 build failed (exit $rc)，详见 failure.log"
     if [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
       gh release create "failure-${GITHUB_RUN_NUMBER:-0}-${GITHUB_RUN_ATTEMPT:-1}" \
         "$BUILD_DIR/failure.log" --repo "$GITHUB_REPOSITORY" \
@@ -69,10 +69,9 @@ trap on_exit EXIT
 step() { echo; echo "===== $1 ====="; }
 
 # ---------------------------------------------------------------------------
-step "1/11 构建间隔闸门（每 ${MIN_INTERVAL_DAYS} 天）"
-# cron 每天触发，但真正编译每 MIN_INTERVAL_DAYS 天最多一次。
-# 判据是「上次成功构建」的时间戳（存 build-state release 的 last-build-epoch.txt），
-# 因此：失败不会重置计时（次日自动重试）、手动 force 可随时突破闸门。
+step "1/11 构建间隔闸门（可选，每 ${MIN_INTERVAL_DAYS} 天）"
+# 默认 FORCE_BUILD=1 直接跳过本闸门；仅在手动关闭 force 时按
+# 「上次成功构建」时间戳（build-state release 的 last-build-epoch.txt）判断是否跳过。
 SKIP_INTERVAL=0
 if [ "$FORCE_BUILD" = "1" ]; then
   echo "FORCE_BUILD=1，跳过间隔闸门"
@@ -463,7 +462,7 @@ if [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
       "$OUT"/SHA256SUMS.txt \
     --repo "$GITHUB_REPOSITORY" \
     --title "F7005MV3 FerroOS $UPSTREAM_VER ($UPSTREAM_SHORT)" \
-    --notes "ZTE ZXHN F7005MV3（ZX279133）自动构建（每 ${MIN_INTERVAL_DAYS} 天）。
+    --notes "ZTE ZXHN F7005MV3（ZX279133）手动构建。
 - 源码: lkx396055756/FerroOS main @ $UPSTREAM_COMMIT（$UPSTREAM_VER）
 - 源码已内置：F7005MV3 板型能力（PON 光信息链路 I2C DDM → API → Web、OTA 分区布局硬校验 16 MiB kernel @ 0x00700000 + 233 MiB UBI @ 0x01700000）、6.5/6.6 防火墙页面修复（规则 id 用 option name、清空防火墙页 SSE 订阅、LAN Guard 懒加载）
 - 产物门禁: fwtool 板型元数据 / manifest 关键包 / rootfs 权限 / 私钥泄漏 检查全部通过
