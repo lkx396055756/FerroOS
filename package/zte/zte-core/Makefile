@@ -104,6 +104,7 @@ define Package/zte-core/install
 	$(INSTALL_BIN) ./files/etc/init.d/ferro-apid $(1)/etc/init.d/ferro-apid
 	$(INSTALL_BIN) ./files/etc/init.d/ferro-led $(1)/etc/init.d/ferro-led
 	$(INSTALL_BIN) ./files/etc/init.d/ferro-wifi-gate $(1)/etc/init.d/ferro-wifi-gate
+	$(INSTALL_BIN) ./files/etc/init.d/ferro-dns-fallback $(1)/etc/init.d/ferro-dns-fallback
 	$(INSTALL_BIN) ./files/etc/init.d/ferro-npu-proxy $(1)/etc/init.d/ferro-npu-proxy
 	$(INSTALL_BIN) ./files/etc/init.d/ferro-gate $(1)/etc/init.d/ferro-gate
 	$(INSTALL_BIN) ./files/etc/init.d/socat-fwd $(1)/etc/init.d/socat-fwd
