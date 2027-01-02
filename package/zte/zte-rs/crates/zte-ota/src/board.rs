@@ -330,8 +330,25 @@ pub struct DeviceInfo {
     pub flash_topology: FlashTopology,
     pub layout_description: String,
     pub current_version: String,
+    /// Authoritative image identity from `/rom/etc/zwrt_build` (fallback `/etc/zwrt_build`).
+    /// Empty when unavailable. Used to never offer/download/apply an identical build.
+    pub current_build_id: String,
     pub mem_total_bytes: u64,
     pub mem_available_bytes: u64,
+}
+
+/// Read the running image's build id (40-hex commit SHA), preferring the
+/// read-only root copy so pre-upgrade state is what gets compared.
+pub fn detect_current_build_id(sysroot: Option<&Path>) -> String {
+    for prefix in ["/rom/etc", "/etc"] {
+        let path = resolve_sysroot(sysroot, &format!("{prefix}/zwrt_build"));
+        if let Ok(content) = fs::read_to_string(&path) {
+            if let Some(first) = content.lines().map(str::trim).find(|l| !l.is_empty()) {
+                return first.to_string();
+            }
+        }
+    }
+    String::new()
 }
 
 /// Resolve an absolute Linux path against an optional test `sysroot`.
@@ -1600,6 +1617,7 @@ pub fn detect_device(sysroot: Option<&Path>) -> DeviceInfo {
     };
 
     let current_version = detect_current_version(sysroot);
+    let current_build_id = detect_current_build_id(sysroot);
 
     DeviceInfo {
         board,
@@ -1609,6 +1627,7 @@ pub fn detect_device(sysroot: Option<&Path>) -> DeviceInfo {
         flash_topology,
         layout_description,
         current_version,
+        current_build_id,
         mem_total_bytes,
         mem_available_bytes,
     }
