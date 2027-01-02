@@ -31,6 +31,11 @@ export function createTxBannerController({
   let txDotEl = null;
   let txTimerEl = null;
   let txCountdownEl = null;
+  let renderScopeLabel = '';
+  let ensureRetryBtnRef = null;
+  let renderedHost = null;
+  let renderedKey = '';
+  let renderedMode = '';
 
   const syncTxProgress = (rem) => {
     if (!txProgressBarEl) return;
@@ -39,9 +44,33 @@ export function createTxBannerController({
     txProgressBarEl.style.width = `${pct.toFixed(1)}%`;
   };
 
+  const formatTxText = (sec, exhausted = timer.isExhausted()) => (
+    sec <= 0
+      ? (exhausted ? `${renderScopeLabel}自动回退核验超时，请点击「重新检测」确认状态。` : `${renderScopeLabel}确认已超时，正在自动核验回退恢复状态…`)
+      : `如果当前网络连接正常，请点击「确认保留」；如配置有误可点击「立即回退」，倒计时结束未确认将自动回退原配置（剩余 ${sec} 秒）。`
+  );
+  const formatTimerChip = (sec, exhausted = timer.isExhausted()) => (
+    sec <= 0 ? (exhausted ? '核验超时' : '核验中…') : `剩余 ${sec} 秒`
+  );
+  const syncUrgency = (sec) => {
+    const urgent = sec > 0 && sec <= 15;
+    if (txBannerEl) {
+      if (urgent) txBannerEl.setAttribute?.('data-urgent', '1');
+      else txBannerEl.removeAttribute?.('data-urgent');
+    }
+    if (txDotEl) txDotEl.className = `status-dot ${urgent ? 'is-danger' : 'is-warn'} tx-pulse-dot`;
+  };
+  const syncCountdownDom = (sec, exhausted = false) => {
+    if (txCountdownEl) txCountdownEl.textContent = formatTxText(sec, exhausted);
+    if (txTimerEl) txTimerEl.textContent = formatTimerChip(sec, exhausted);
+    syncUrgency(sec);
+    syncTxProgress(sec);
+  };
+
   function clearDomRefs() {
     txConfirmBtnEl = txRollbackBtnEl = txProgressBarEl = null;
     txBannerEl = txDotEl = txTimerEl = txCountdownEl = null;
+    ensureRetryBtnRef = null;
   }
 
   function mergeCachedChangeMeta(txId, tx) {
@@ -72,6 +101,10 @@ export function createTxBannerController({
     timer.resetAll();
     changeMetaCache.clear();
     clearDomRefs();
+    renderScopeLabel = '';
+    renderedHost = null;
+    renderedKey = '';
+    renderedMode = '';
   }
 
   function renderReplayBanner(bannerHost, st) {
@@ -130,19 +163,48 @@ export function createTxBannerController({
     );
   }
 
-  function renderBanners() {
+  function renderBanners(opts = {}) {
     const bannerHost = getBannerHost();
     if (!bannerHost || isShellDestroyed()) return;
-    clear(bannerHost);
-    clearDomRefs();
     const st = store.getState();
-
-    if (st.viewMode === 'replay') renderReplayBanner(bannerHost, st);
 
     const rawTx = st.txStatus;
     const tx = normalizeTxPayload(rawTx);
     const isFailed = Boolean(tx && isTxFailed(tx));
     const isPending = Boolean(!isFailed && tx && isTxPending(tx));
+    const mode = st.viewMode === 'replay' ? 'replay' : isFailed ? 'failed' : isPending ? 'pending' : 'idle';
+    const txKey = isPending
+      ? `${String(tx.tx_kind || '').trim()}:${String(tx.tx_id || '').trim()}:${tx.generation ?? ''}`
+      : isFailed
+        ? `${String(tx.phase || '').trim()}:${String(tx.tx_id || '').trim()}`
+        : '';
+
+    // Backend publishes `tx.state` at 1 Hz with a fresh `deadline_remaining_s`.
+    // Reuse the existing modal for the same transaction and only patch the
+    // countdown DOM in place, so the backdrop/modal entrance animation never
+    // replays every second and buttons don't flicker.
+    if (!opts.force && mode === 'pending' && renderedMode === 'pending'
+      && renderedHost === bannerHost && renderedKey === txKey
+      && txBannerEl && txBannerEl.isConnected !== false && txCountdownEl && txTimerEl) {
+      const { cleanTxId } = timer.syncPendingTx(rawTx, tx);
+      mergeCachedChangeMeta(cleanTxId, tx);
+      const rem = timer.getRemaining();
+      const exhausted = timer.isExhausted();
+      syncCountdownDom(rem, exhausted);
+      const disabled = timer.isActionInFlight() || rem <= 0;
+      if (txConfirmBtnEl) txConfirmBtnEl.disabled = disabled;
+      if (txRollbackBtnEl) txRollbackBtnEl.disabled = disabled;
+      if (exhausted) ensureRetryBtnRef?.();
+      return;
+    }
+
+    clear(bannerHost);
+    clearDomRefs();
+    renderedHost = bannerHost;
+    renderedKey = txKey;
+    renderedMode = mode;
+
+    if (st.viewMode === 'replay') renderReplayBanner(bannerHost, st);
 
     if (isFailed) {
       renderFailedBanner(bannerHost, tx);
@@ -157,31 +219,9 @@ export function createTxBannerController({
     const enrichedTx = mergeCachedChangeMeta(cleanTxId, tx);
     const txPayload = { tx_id: cleanTxId, ...(cleanTxKind ? { tx_kind: cleanTxKind } : {}) };
     const scopeLabel = formatTxDomains(enrichedTx) || '新配置';
+    renderScopeLabel = scopeLabel;
     const domainChips = scopeLabel.split('、').filter(Boolean);
     const changeDetails = formatTxChangeDetails(enrichedTx, scopeLabel);
-
-    const formatTxText = (sec, exhausted = timer.isExhausted()) => (
-      sec <= 0
-        ? (exhausted ? `${scopeLabel}自动回退核验超时，请点击「重新检测」确认状态。` : `${scopeLabel}确认已超时，正在自动核验回退恢复状态…`)
-        : `如果当前网络连接正常，请点击「确认保留」；如配置有误可点击「立即回退」，倒计时结束未确认将自动回退原配置（剩余 ${sec} 秒）。`
-    );
-    const formatTimerChip = (sec, exhausted = timer.isExhausted()) => (
-      sec <= 0 ? (exhausted ? '核验超时' : '核验中…') : `剩余 ${sec} 秒`
-    );
-    const syncUrgency = (sec) => {
-      const urgent = sec > 0 && sec <= 15;
-      if (txBannerEl) {
-        if (urgent) txBannerEl.setAttribute?.('data-urgent', '1');
-        else txBannerEl.removeAttribute?.('data-urgent');
-      }
-      if (txDotEl) txDotEl.className = `status-dot ${urgent ? 'is-danger' : 'is-warn'} tx-pulse-dot`;
-    };
-    const syncCountdownDom = (sec, exhausted = false) => {
-      if (txCountdownEl) txCountdownEl.textContent = formatTxText(sec, exhausted);
-      if (txTimerEl) txTimerEl.textContent = formatTimerChip(sec, exhausted);
-      syncUrgency(sec);
-      syncTxProgress(sec);
-    };
 
     const remNow = timer.getRemaining();
     const initUrgent = remNow > 0 && remNow <= 15;
@@ -246,7 +286,7 @@ export function createTxBannerController({
             retryBtn.disabled = true;
             retryBtn.textContent = '检测中…';
             syncCountdownDom(0, false);
-            timer.manualRetry(checkKey, { onExhausted: ensureRetryBtn, onRelive: renderBanners });
+            timer.manualRetry(checkKey, { onExhausted: ensureRetryBtn, onRelive: () => renderBanners({ force: true }) });
           },
         }, '重新检测');
         actionsRow.appendChild(retryBtn);
@@ -255,6 +295,7 @@ export function createTxBannerController({
         retryBtn.textContent = '重新检测';
       }
     };
+    ensureRetryBtnRef = ensureRetryBtn;
 
     timer.armCountdown({
       checkKey,
@@ -264,7 +305,7 @@ export function createTxBannerController({
         syncCountdownDom(0, exhausted);
       },
       onExhausted: ensureRetryBtn,
-      onRelive: renderBanners,
+      onRelive: () => renderBanners({ force: true }),
     });
 
     const sendTxAction = (url, okMsg, tone, errPrefix) => async () => {
@@ -338,7 +379,7 @@ export function createTxBannerController({
 
   return {
     renderBanners,
-    onDocVisibility: () => timer.onDocVisibility(renderBanners),
+    onDocVisibility: () => timer.onDocVisibility(() => renderBanners({ force: true })),
     resetOnLogout,
     destroy: () => {
       changeMetaCache.clear();

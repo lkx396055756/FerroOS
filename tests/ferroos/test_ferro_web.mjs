@@ -6367,6 +6367,19 @@ test('UI/UX fixes: unstuck .wb-topbar, centered TX confirm/rollback modal with c
       assert.equal(modalTxt.includes('TopSecretPass!'), false, 'must NEVER leak raw password in TX summary');
       assert.equal(modalTxt.includes('super-secret'), false, 'must redact sensitive change values');
 
+      // 1 Hz `tx.state` updates must only patch the countdown in place, never rebuild the modal
+      // (rebuilding replays .tx-modal-backdrop/.tx-banner entrance animations every second).
+      const curTx = store.getState().txStatus;
+      for (let tick = 59; tick >= 57; tick--) {
+        store.setState({ txStatus: { ...curTx, deadline_remaining_s: tick, remaining_secs: tick } });
+        await ft.flushMicrotasks(4);
+        const sameBackdrop = dom.findAll(root, (n) => n.className === 'tx-modal-backdrop')[0];
+        const sameCard = dom.findAll(sameBackdrop || root, (n) => n.className === 'tx-banner')[0];
+        assert.equal(sameBackdrop, backdrop, '1 Hz tx.state must reuse .tx-modal-backdrop DOM node');
+        assert.equal(sameCard, modalCard, '1 Hz tx.state must reuse .tx-banner DOM node');
+        assert.ok(dom.collectText(sameCard).includes(`剩余 ${tick} 秒`), `countdown must show 剩余 ${tick} 秒`);
+      }
+
       const rollbackBtn = dom.findAll(modalCard, (n) => n.tagName === 'BUTTON' && dom.collectText(n).trim() === '立即回退')[0];
       const confirmBtn = dom.findAll(modalCard, (n) => n.tagName === 'BUTTON' && dom.collectText(n).trim() === '确认保留')[0];
       assert.ok(rollbackBtn && String(rollbackBtn.className).includes('btn-danger'), 'expected 立即回退 danger button');
