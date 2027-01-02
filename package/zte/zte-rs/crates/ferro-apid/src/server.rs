@@ -843,6 +843,9 @@ fn run_unattended_blackbox_loop(shared: Arc<SharedState>) {
         crate::app_store::restore_on_boot(None);
         crate::sec_guard::restore_on_boot(None);
         crate::oem_ops::restore_iface_limits_on_boot(None);
+        // Re-assert saved LAN power-saving policy (EEE / 1G advertise cap): the PHY
+        // resets to power-on defaults (EEE on, 2.5G advertised) on every boot.
+        crate::oem_power_pon::reconcile_lan_power_save_on_boot(None);
     }
 
     let (lock, cvar) = &shared.stop_signal;
