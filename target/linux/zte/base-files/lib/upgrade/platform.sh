@@ -1140,6 +1140,88 @@ zte_f7005_check_board_control() {
 	return 0
 }
 
+# Raw-FIT kernel + shared-UBI upgrade path (F7005MV3 and any board with a bare
+# `kernel` MTD partition plus a `ubi` MTD holding rootfs/rootfs_data, when the
+# sysupgrade tar carries a squashfs root). The bare kernel MTD must NEVER be
+# routed through nand_attach_ubi: a plain `ubiformat` there wipes the kernel
+# partition and bricks the board (the stock bootloader boots a raw FIT from
+# it; bootweb is the only recovery). Extract the FIT, verify its magic and
+# size, flash_erase + nandwrite it first, then let nand_do_upgrade rebuild
+# only the UBI volumes with CI_KERNPART=none. Every validation failure
+# returns before touching any flash, so the running system stays intact.
+zte_kernel_ubi_do_upgrade() {
+	local img="$1"
+	local kmtd kdev cmd board_dir ktmp kpart_sz kimg_sz magic rootfs_type
+
+	kmtd="$(find_mtd_index kernel)"
+	[ -n "$kmtd" ] || { v "kernel MTD partition not found; flash untouched"; return 1; }
+	kdev="/dev/mtd${kmtd}"
+	[ -c "$kdev" ] || { v "MTD character device $kdev not found; flash untouched"; return 1; }
+	[ -n "$(find_mtd_index ubi)" ] || { v "ubi MTD partition not found; flash untouched"; return 1; }
+
+	cmd="$(identify_if_gzip "$img")cat"
+	nand_verify_tar_file "$img" "$cmd" || {
+		v "sysupgrade tar integrity check failed; flash untouched"
+		return 1
+	}
+
+	board_dir="$($cmd < "$img" | tar tf - 2>/dev/null | grep -m 1 '^sysupgrade-.*/$')"
+	board_dir="${board_dir%/}"
+	[ -n "$board_dir" ] || {
+		v "sysupgrade tar is missing board directory; flash untouched"
+		return 1
+	}
+
+	rootfs_type="$(identify_tar "$img" "$cmd" "$board_dir/root")"
+	[ "$rootfs_type" = "squashfs" ] || [ "$rootfs_type" = "ubifs" ] || {
+		v "sysupgrade tar has missing or invalid root (type=${rootfs_type:-none}); flash untouched"
+		return 1
+	}
+
+	ktmp="/tmp/zte-kernel-ubi-kernel.bin"
+	if ! $cmd < "$img" | tar xOf - "$board_dir/kernel" > "$ktmp" || [ ! -s "$ktmp" ]; then
+		rm -f "$ktmp"
+		v "failed to extract $board_dir/kernel from sysupgrade tar; flash untouched"
+		return 1
+	fi
+
+	magic="$(dd if="$ktmp" bs=4 count=1 2>/dev/null | hexdump -v -n 4 -e '1/1 "%02x"')"
+	[ "$magic" = "d00dfeed" ] || {
+		rm -f "$ktmp"
+		v "kernel member is not a raw FIT image (magic=$magic); flash untouched"
+		return 1
+	}
+
+	kpart_sz="$(cat "/sys/class/mtd/mtd${kmtd}/size" 2>/dev/null)"
+	kimg_sz="$(wc -c < "$ktmp" 2>/dev/null)"
+	kimg_sz=$((kimg_sz))
+	if [ -n "$kpart_sz" ] && [ "$kimg_sz" -gt "$((kpart_sz))" ]; then
+		rm -f "$ktmp"
+		v "kernel image ($kimg_sz bytes) exceeds kernel partition ($kpart_sz bytes); flash untouched"
+		return 1
+	fi
+
+	v "Flashing kernel partition $kdev ($kimg_sz bytes)..."
+	if ! flash_erase "$kdev" 0 0; then
+		rm -f "$ktmp"
+		v "failed to erase kernel partition; flash untouched, system still running"
+		return 1
+	fi
+	if ! nandwrite "$kdev" "$ktmp"; then
+		rm -f "$ktmp"
+		v "failed to write kernel partition (may be partial); do NOT reboot or power off — retry the upgrade"
+		return 1
+	fi
+	rm -f "$ktmp"
+	sync
+
+	# Kernel is in place; rebuild only the shared UBI (rootfs + rootfs_data).
+	# CI_KERNPART=none keeps nand_attach_ubi away from the bare kernel MTD.
+	CI_KERNPART="none"
+	CI_UBIPART="ubi"
+	nand_do_upgrade "$img"
+}
+
 platform_check_image() {
 	local k1 k ubi rfs rdata
 	case "$(zte_board_name)" in
@@ -1309,9 +1391,10 @@ platform_do_upgrade() {
 						return 1
 					}
 				else
-					CI_KERNPART="kernel"
-					CI_UBIPART="ubi"
-					nand_do_upgrade "$1"
+					# Bare kernel MTD + squashfs-in-ubi: flash the FIT kernel
+					# first, then rebuild only the UBI volumes. Never pass the
+					# bare kernel MTD to nand_attach_ubi (it would ubiformat it).
+					zte_kernel_ubi_do_upgrade "$1"
 				fi
 			elif [ -n "$(find_mtd_index kernel)" ] && [ -n "$rfs" ] && [ -n "$rdata" ]; then
 				k="$(find_mtd_index kernel)"
