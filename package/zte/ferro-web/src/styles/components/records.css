@@ -23,22 +23,27 @@ td.ta-right > .btn + .btn { margin-left: 6px; }
 :not(th):not(td).ta-right { text-align: right; justify-self: end; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .mono-clamp { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
-/* Structured Responsive Record Card (.fo-row-card) */
+/* Structured Responsive Record Card (.fo-row-card)
+   Card rules apply ONLY inside a .fo-row-card-list container.  renderDataTable()
+   also tags <tr> elements with .fo-row-card when columns carry zones — those rows
+   MUST stay real table rows: an unconditional display:grid on a <tr> overrides
+   table-row and collapses every <td> into one vertical stack (header stays
+   horizontal while body cells go vertical). */
 .fo-row-card-list { display: flex; flex-direction: column; gap: 9px; width: 100%; min-width: 0; }
-.fo-row-card {
+.fo-row-card-list .fo-row-card {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 13px;
   border-radius: var(--r-md); background: var(--el-1-row); border: 1px solid var(--el-1-border); min-width: 0;
 }
-.fo-row-card [data-zone="identity"] { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.fo-row-card [data-zone="meta"] {
+.fo-row-card-list .fo-row-card [data-zone="identity"] { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.fo-row-card-list .fo-row-card [data-zone="meta"] {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
   font-size: var(--t-micro); color: var(--ink-2); min-width: 0;
 }
-.fo-row-card [data-zone="metric"] {
+.fo-row-card-list .fo-row-card [data-zone="metric"] {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px;
   padding-top: 6px; border-top: 1px solid var(--el-1-hairline); font-variant-numeric: tabular-nums;
 }
-.fo-row-card [data-zone="actions"] {
+.fo-row-card-list .fo-row-card [data-zone="actions"] {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px;
   padding-top: 8px; border-top: 1px solid var(--el-1-hairline);
 }
