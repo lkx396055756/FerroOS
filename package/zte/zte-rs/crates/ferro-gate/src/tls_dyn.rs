@@ -10,12 +10,12 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::os::raw::{c_char, c_int, c_long, c_void};
 use std::os::unix::io::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ferro_common::tx::resolve_sysroot_path;
 use zte_sys::libc_ffi::{self, monotonic_ms, poll, pollfd, POLLERR, POLLHUP, POLLIN};
@@ -320,7 +320,17 @@ pub struct TlsCapabilities {
     pub ktls_supported: bool,
 }
 
+/// OpenSSL / kernel TLS capabilities never change during the process lifetime.
+/// Cache the result so every `/api/gate/*` GET does not repeat `dlopen` + `SSL_CTX_new`.
+static TLS_CAPS_CACHE: OnceLock<TlsCapabilities> = OnceLock::new();
+
 pub fn probe_tls_capabilities() -> TlsCapabilities {
+    TLS_CAPS_CACHE
+        .get_or_init(probe_tls_capabilities_uncached)
+        .clone()
+}
+
+fn probe_tls_capabilities_uncached() -> TlsCapabilities {
     let api = ssl_api();
     let libssl_available = api.is_some();
 
@@ -1307,12 +1317,59 @@ impl Drop for TlsStream {
     }
 }
 
-/// Parse certificate expiry timestamp (`notAfter=...`) using `openssl x509 -noout -enddate -in <path>`
-/// without spawning a shell and with a bounded 5-second wait.
+const CERT_EXPIRY_CACHE_TTL_MS: u64 = 60_000;
+const CERT_EXPIRY_CACHE_MAX: usize = 64;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CertFileStamp {
+    modified: SystemTime,
+    size: u64,
+}
+
+/// Cache `openssl x509` expiry reads keyed by path + file metadata so repeated
+/// GETs (including 8s SSE topology sampling) do not spawn up to 5s per cert.
+static CERT_EXPIRY_CACHE: OnceLock<Mutex<BTreeMap<PathBuf, (CertFileStamp, u64, Option<u64>)>>> =
+    OnceLock::new();
+
 pub fn read_cert_expiry_epoch(cert_path: &Path) -> Option<u64> {
-    if !cert_path.is_file() {
+    let Ok(meta) = cert_path.metadata() else {
+        return None;
+    };
+    if !meta.is_file() {
         return None;
     }
+    let Ok(modified) = meta.modified() else {
+        return read_cert_expiry_epoch_uncached(cert_path);
+    };
+    let stamp = CertFileStamp {
+        modified,
+        size: meta.len(),
+    };
+    let now = monotonic_ms();
+    let cache = CERT_EXPIRY_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((prev_stamp, fetched_ms, cached)) = guard.get(cert_path) {
+            if *prev_stamp == stamp
+                && now.saturating_sub(*fetched_ms) < CERT_EXPIRY_CACHE_TTL_MS
+            {
+                return *cached;
+            }
+        }
+        if guard.len() >= CERT_EXPIRY_CACHE_MAX {
+            guard.clear();
+        }
+    }
+    let parsed = read_cert_expiry_epoch_uncached(cert_path);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(cert_path.to_path_buf(), (stamp, monotonic_ms(), parsed));
+    }
+    parsed
+}
+
+/// Parse certificate expiry timestamp (`notAfter=...`) using `openssl x509 -noout -enddate -in <path>`
+/// without spawning a shell and with a bounded 5-second wait.
+fn read_cert_expiry_epoch_uncached(cert_path: &Path) -> Option<u64> {
     let mut child = Command::new("openssl")
         .args(["x509", "-noout", "-enddate", "-in"])
         .arg(cert_path)
@@ -1737,6 +1794,36 @@ mod tests {
         );
 
         cli_th.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cert_expiry_cache_invalidates_when_cert_file_changes() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferro-cert-expiry-cache-{}-{}",
+            std::process::id(),
+            monotonic_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let cert = dir.join("fullchain.pem");
+        fs::write(&cert, b"not-a-cert").unwrap();
+
+        assert_eq!(read_cert_expiry_epoch(&cert), None);
+        let cache = CERT_EXPIRY_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+        {
+            let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard.get(&cert).expect("first read must populate cache");
+            assert_eq!(entry.0.size, 10);
+            assert_eq!(entry.2, None);
+        }
+
+        // A renewed cert with changed content/size must invalidate the cached result.
+        fs::write(&cert, b"not-a-cert-but-longer").unwrap();
+        assert_eq!(read_cert_expiry_epoch(&cert), None);
+        {
+            let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(guard.get(&cert).unwrap().0.size, 21);
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }
