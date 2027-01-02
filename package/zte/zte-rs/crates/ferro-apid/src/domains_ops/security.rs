@@ -2051,7 +2051,14 @@ pub fn handle_security_access_get(
         "root_password_auth",
         db_sec.map(|s| s.opt_bool("RootPasswordAuth", true)).unwrap_or(true),
     );
-    w.kv_str("interface", db_sec.and_then(|s| s.opt("Interface")).unwrap_or(""));
+    // OpenWrt's default /etc/config/dropbear binds via `DirectInterface 'lan'`.
+    // Prefer it over legacy `Interface` so the UI reflects the real listening scope.
+    w.kv_str(
+        "interface",
+        db_sec
+            .and_then(|s| s.opt("DirectInterface").or_else(|| s.opt("Interface")))
+            .unwrap_or(""),
+    );
     w.end_obj();
     let force_https = uh_sec
         .map(|s| s.opt_bool("redirect_https", false))
@@ -2219,10 +2226,13 @@ pub fn handle_security_access_post(
                 }
                 if let Some(ref ifn) = iface {
                     let trimmed = ifn.trim();
+                    // `DirectInterface` takes precedence over `Interface` in dropbear.init,
+                    // so always write/clear both to make the UI choice authoritative.
+                    sec.delete_option("Interface");
                     if trimmed.is_empty() {
-                        sec.delete_option("Interface");
+                        sec.delete_option("DirectInterface");
                     } else {
-                        sec.set_option("Interface", trimmed);
+                        sec.set_option("DirectInterface", trimmed);
                     }
                 }
                 bundle = bundle
@@ -3119,6 +3129,44 @@ mod tests {
             400
         );
 
+        // 3b. Default dropbear config binds LAN via DirectInterface; API read/write must use it
+        let db_path = sysroot.join("etc/config/dropbear");
+        fs::write(
+            &db_path,
+            "config dropbear\n\toption DirectInterface 'lan'\n\toption PasswordAuth 'on'\n\toption RootPasswordAuth 'on'\n\toption Port '22'\n",
+        )
+        .unwrap();
+        let acc_lan = resp_body(&handle_security_access_get(Some(&sysroot), &auth, &board));
+        assert!(acc_lan.contains(r#""interface":"lan""#), "{acc_lan}");
+        assert_eq!(
+            handle_security_access_post(
+                &make_post("/api/security/access", r#"{"interface":"wan"}"#),
+                Some(&sysroot),
+                &board,
+                "ssh-wan",
+            )
+            .status,
+            200
+        );
+        let db_after = fs::read_to_string(&db_path).unwrap();
+        assert!(db_after.contains("DirectInterface 'wan'"), "{db_after}");
+        assert!(!db_after.contains("\toption Interface"), "{db_after}");
+        assert_eq!(
+            handle_security_access_post(
+                &make_post("/api/security/access", r#"{"interface":""}"#),
+                Some(&sysroot),
+                &board,
+                "ssh-all2",
+            )
+            .status,
+            200
+        );
+        assert!(
+            !fs::read_to_string(&db_path)
+                .unwrap()
+                .contains("DirectInterface"),
+            "clearing interface must also clear DirectInterface"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
